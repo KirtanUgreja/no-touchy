@@ -1,0 +1,11 @@
+name: Ask a question
+description: Something the user guide does not answer
+labels: [question]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: What would you like to know?
+      description: The [user guide](https://github.com/KirtanUgreja/no-touchy/blob/main/docs/using.md) may already have the answer.
+    validations:
+      required: true

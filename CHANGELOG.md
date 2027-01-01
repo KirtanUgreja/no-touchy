@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+The app itself has not changed.
+
+- A user guide, a page on how it works, and forms for bugs, ideas and questions
+- The website: [no-touchy.vercel.app](https://no-touchy.vercel.app)
+
 ## 0.3.0
 
 The first public version.

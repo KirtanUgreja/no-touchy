@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Quick fixes
+    url: https://github.com/KirtanUgreja/no-touchy/blob/main/docs/using.md#fixes
+    about: No photos, or it goes off by accident? Start here.
+  - name: A security problem
+    url: https://github.com/KirtanUgreja/no-touchy/security/advisories/new
+    about: Report it in private, not as a public issue.

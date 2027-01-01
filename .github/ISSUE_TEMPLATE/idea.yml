@@ -1,0 +1,24 @@
+name: Suggest an idea
+description: Something No Touchy could do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      placeholder: I work in a library, and want to know at once when someone moves my Mac.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could No Touchy help?
+      description: It stays small. [What fits](https://github.com/KirtanUgreja/no-touchy/blob/main/CONTRIBUTING.md#what-fits) says which ideas suit it.
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Building it
+      options:
+        - label: I would like to build this myself

@@ -1,0 +1,35 @@
+name: Report a bug
+description: Something in No Touchy does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please do not attach photos of other people.
+  - type: textarea
+    id: what
+    attributes:
+      label: What went wrong?
+      description: Say what you did, what happened, and what you expected.
+      placeholder: I locked my Mac in Café mode and picked it up after a minute. It took a photo, but there was no alarm.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: No Touchy version
+      placeholder: 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: MacBook and macOS version
+      description: Apple menu, then About This Mac.
+      placeholder: MacBook Air M2, macOS 15.5
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else that helps?
+      description: The mode you were in, or the log of that visit from History. You can leave this empty.

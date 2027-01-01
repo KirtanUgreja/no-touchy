@@ -1,7 +1,7 @@
 /// No Touchy: photographs whoever touches a locked MacBook, and warns them out loud.
 Package {
     name: "notouchy"
-    version: "0.3.0"
+    version: "0.3.1"
     entry: "notouchy.main"
     ffi: Ffi {
         symbols: [

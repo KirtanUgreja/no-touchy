@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.4
+
+The app itself has not changed. The README has a banner.
+
 ## 0.3.3
 
 The app itself has not changed. The website has a new address: [no-touchy.byku.dev](https://no-touchy.byku.dev).

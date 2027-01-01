@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/icon.png" width="128" alt="No Touchy icon: a white shield with a camera lens">
+<a href="https://no-touchy.byku.dev"><img src="docs/images/banner.png" width="1000" alt="Touch it. This locked MacBook takes your photo and tells you off. No Touchy is free and open source, for your MacBook. Try touching it."></a>
 
 # No Touchy
 

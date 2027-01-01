@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3
+
+The app itself has not changed. The website has a new address: [no-touchy.byku.dev](https://no-touchy.byku.dev).
+
 ## 0.3.2
 
 The app itself has not changed. The README says who made it.
@@ -9,7 +13,7 @@ The app itself has not changed. The README says who made it.
 The app itself has not changed.
 
 - A user guide, a page on how it works, and forms for bugs, ideas and questions
-- The website: [no-touchy.vercel.app](https://no-touchy.vercel.app)
+- The website: [no-touchy.byku.dev](https://no-touchy.byku.dev)
 
 ## 0.3.0
 

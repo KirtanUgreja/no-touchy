@@ -8,9 +8,9 @@ Lock your MacBook and walk away. If someone touches it, No Touchy takes their ph
 
 Free, open source and written in [Blood](https://blood-lang.org). A 3.1 MB download for MacBooks with Apple silicon and macOS 15 or later.
 
-<a href="https://no-touchy.vercel.app"><img src="docs/images/social.jpg" width="800" alt="Glossy red hands reaching for a locked MacBook, above the words No Touchy"></a>
+<a href="https://no-touchy.byku.dev"><img src="docs/images/social.jpg" width="800" alt="Glossy red hands reaching for a locked MacBook, above the words No Touchy"></a>
 
-[**Try touching it**](https://no-touchy.vercel.app) &nbsp;·&nbsp; [User guide](docs/using.md) &nbsp;·&nbsp; [Get help](SUPPORT.md) &nbsp;·&nbsp; [**♥ Sponsor**](#help-me-make-more-free-apps)
+[**Try touching it**](https://no-touchy.byku.dev) &nbsp;·&nbsp; [User guide](docs/using.md) &nbsp;·&nbsp; [Get help](SUPPORT.md) &nbsp;·&nbsp; [**♥ Sponsor**](#help-me-make-more-free-apps)
 
 Made by [Kirtan Ugreja](https://www.kirtanugreja.me/)
 

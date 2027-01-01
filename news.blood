@@ -5,7 +5,7 @@
 /// used before its signature is checked.
 namespace notouchy
 
-pub const VERSION: str = "0.3.2"
+pub const VERSION: str = "0.3.3"
 
 const RELEASES: str = "https://github.com/KirtanUgreja/no-touchy/releases/latest"
 /// Only this project's certificate makes an app that is taken for this one. install.sh asks for the same.

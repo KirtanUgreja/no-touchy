@@ -1,0 +1,12 @@
+# Changelog
+
+## 0.3.0
+
+The first public version.
+
+- Photographs whoever picks up, opens, closes, unplugs or types on your locked MacBook, or gets the password wrong
+- A spoken warning, then an alarm until you unlock
+- Café, Library and Home modes, and a photo and sound setting for each thing that sets it off
+- History with photos and logs, deleted after 1 to 30 days, and locked with Touch ID if you like
+- Alerts to your own iCloud Drive or email, if you turn them on
+- Opens at login if you like, and offers new versions

@@ -1,0 +1,241 @@
+/// Gets photos off the Mac: into the owner's iCloud Drive, and by email from the owner to the owner.
+/// There is no server of ours in between.
+///
+/// The part that watches only puts copies into the outbox, a folder for each way out. `notouchy send`, a process
+/// of its own, empties it, so that a slow network never holds up the watching. What could not go stays there.
+namespace notouchy
+
+/// The ways out, which are also the names of their folders in the outbox.
+pub const CLOUD: str = "icloud"
+pub const MAIL: str = "email"
+/// Photos in one email.
+pub const MOST_IN_ONE: u64 = 5
+
+/// A photo or a log on its way, as anybody can read it.
+pub struct Parcel { pub name: str, pub data: Vec<u8> }
+
+pub fn outbox(dir: str, way: str) -> str { "${dir}/Outbox/${way}" }
+
+/// Puts a copy into the outbox of every way out that is turned on. Answers whether there was one.
+pub fn enqueue(dir: str, set: Settings, p: Parcel) -> bool needs { std.sys.Fs } {
+    let any = false
+    for way in [(CLOUD, set.icloud), (MAIL, set.email)] {
+        if !way.1 { continue }
+        let to = outbox(dir, way.0)
+        std.sys.Fs.make_dir_all(to) catch { _ => continue }
+        std.sys.Fs.write_atomic("${to}/${p.name}", p.data.view_of()) catch { _ => continue }
+        any = true
+    }
+    any
+}
+
+/// What waits in one of the outbox's folders, oldest first.
+pub fn waiting(dir: str, way: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(outbox(dir, way)) catch { _ => return out } { if ours(e.name) { out.push(e.name.clone()) } }
+    out.sort()
+    out
+}
+
+pub fn empty_outbox(dir: str, way: str) needs { std.sys.Fs } {
+    for n in waiting(dir, way) { std.sys.Fs.remove("${outbox(dir, way)}/${n}") catch { _ => {} } }
+}
+
+// ---- email --------------------------------------------------------------------------------------
+
+/// The server that takes this address's mail, if No Touchy knows it.
+pub fn server_of(address: str) -> Option<str> {
+    let at = address.find("@") catch { _ => return .None }
+    let host = "${address[at + 1..address.len()]}"
+    match std.text.ascii_lower_str(host) {
+        "gmail.com" | "googlemail.com" => .Some("smtps://smtp.gmail.com:465")
+        "icloud.com" | "me.com" | "mac.com" => .Some("smtp://smtp.mail.me.com:587")
+        "yahoo.com" | "yahoo.co.in" | "yahoo.in" | "yahoo.co.uk" | "ymail.com" => .Some("smtps://smtp.mail.yahoo.com:465")
+        "fastmail.com" => .Some("smtps://smtp.fastmail.com:465")
+        "zoho.com" => .Some("smtps://smtp.zoho.com:465")
+        "zoho.in" | "zohomail.in" => .Some("smtps://smtp.zoho.in:465")
+        _ => .None
+    }
+}
+
+/// One plain address and nothing that could mean something else in a mail's head.
+pub fn is_address(a: str) -> bool {
+    let ats: u64 = 0
+    for i in 0..a.len() {
+        let b = a.byte(i)
+        if b == '@' { ats += 1; continue }
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-' || b == '+'
+        if !plain { return false }
+    }
+    ats == 1 && !a.starts_with("@") && !a.ends_with("@")
+}
+
+/// An app password without the spaces it is shown with. `None` if it cannot be one.
+pub fn clean_password(p: str) -> Option<str> {
+    let out = p.replace(" ", "").trim()
+    if out.is_empty() || out.len() > 200 { return .None }
+    for i in 0..out.len() { if out.byte(i) < 33 || out.byte(i) > 126 { return .None } }
+    .Some(out)
+}
+
+/// A value for curl's settings.
+fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"" }
+
+/// What an email says about the files that go with it.
+pub fn letter(names: Vec<str>) -> str {
+    let out = "Someone touched your Mac while it was locked.\n\n"
+    for n in names {
+        let clock = "${n[11..STAMP_LEN]}"
+        let at = clock.replace(".", ":")
+        if n.ends_with(LOG_END) { out.push("${n[0..10]} ${at}  The record of it is attached.\n"); continue }
+        out.push("${n[0..10]} ${at}  ${capital(why_of(n))}${if too_dark(n) { ", but too dark to see much" } else { "" }}\n")
+    }
+    out.push("\nSent by No Touchy on your Mac, from your own account.\n")
+    out
+}
+
+/// The settings that make curl send one email. They go to it through a pipe, so that the password is in no list of processes and no file.
+pub fn mail_settings(server: str, address: str, password: str, subject: str, words: str, files: Vec<str>) -> str {
+    let out = "silent\nssl-reqd\nconnect-timeout = 20\nmax-time = 120\n"
+    out.push("url = ${quoted("${server}/guard")}\n")
+    out.push("user = ${quoted("${address}:${password}")}\n")
+    out.push("mail-from = ${quoted(address)}\nmail-rcpt = ${quoted(address)}\n")
+    for h in ["From: No Touchy <${address}>", "To: <${address}>", "Subject: ${subject}"] { out.push("header = ${quoted(h)}\n") }
+    out.push("form-string = ${quoted("=${words}")}\n")
+    for f in files {
+        let kind = if f.ends_with(".jpg") { "image/jpeg" } else { "text/plain" }
+        out.push("form = ${quoted("=@\"${f}\";type=${kind};filename=\"${f}\";encoder=base64")}\n")
+    }
+    out.push("write-out = \"%{exitcode}\"\n")
+    out
+}
+
+/// How sending an email went.
+@derive(Copy, std.Eq)
+pub enum Sent { Yes, Refused, Unreached, NoPassword }
+
+/// curl's own numbers: 67 is a name or password that was not accepted.
+pub fn verdict(code: str) -> Sent { match code.trim() { "0" => .Yes, "67" => .Refused, _ => .Unreached } }
+
+fn post(settings: str, folder: str) -> Sent needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["/usr/bin/curl", "-q", "--config", "-"])
+    cmd.cwd = folder.clone()
+    cmd.stdout = .Capture
+    let c = std.sys.spawn_stdin(cmd) catch { _ => return .Unreached }
+    let wrote = true
+    c.write_all(std.bytes.of_str(settings).view_of()) catch { _ => wrote = false }
+    c.close_stdin()
+    let out = c.close() catch { _ => return .Unreached }
+    if wrote { verdict(out.stdout) } else { .Unreached }
+}
+
+/// What is known about the email, in `mail.txt`: one word, and when.
+fn note_mail(dir: str, s: Sent) needs { std.Unsafe, Apple, std.sys.Fs } {
+    let word = match s { .Yes => "sent", .Refused => "refused", .Unreached => "unreached", .NoPassword => "nopassword" }
+    std.sys.write_text("${dir}/mail.txt", "${word} ${stamp(std.ffi.cstr_static("%Y-%m-%d %H.%M.%S"))}") catch { _ => {} }
+}
+
+pub fn mail_state(dir: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${dir}/mail.txt") catch { _ => "" } }
+
+pub fn mail_address(dir: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text("${dir}/mail-address.txt") catch { _ => "" }).trim() }
+
+/// What the settings say about the email.
+pub fn mail_words(state: str, address: str) -> str {
+    if state.starts_with("sent ") && state.len() == 5 + STAMP_LEN {
+        let clock = "${state[16..21]}"
+        return "From ${address} to itself. Last one sent ${state[5..15]} at ${clock.replace(".", ":")}."
+    }
+    if state.starts_with("refused") { return "${address} did not accept the password. Connect it again." }
+    if state.starts_with("unreached") { return "The last email could not be sent. No Touchy tries again by itself." }
+    if state.starts_with("nopassword") { return "The password is not in the Keychain any more. Connect it again." }
+    "From ${address} to itself."
+}
+
+/// Sends one email that only says that it works.
+pub fn send_test(dir: str) needs { std.Unsafe, Apple, std.sys.Fs, std.sys.Process } {
+    let address = mail_address(dir)
+    let .Some(server) = server_of(address) else { note_mail(dir, .Unreached); return }
+    let .Some(password) = kept_password(address) else { note_mail(dir, .NoPassword); return }
+    let words = "This is how No Touchy will reach you when someone touches your Mac while it is locked.\n\nMake sure that your phone tells you about this email.\n"
+    note_mail(dir, post(mail_settings(server, address, password, "No Touchy can reach you", words, []), dir))
+}
+
+/// Empties the outbox as far as it goes: `notouchy send`.
+pub fn send_all(dir: str, home: str) needs { std.Unsafe, Apple, std.sys.Fs, std.sys.Process } {
+    let set = saved_settings(dir) ?? Settings {}
+    if set.icloud { to_cloud(dir, home) }
+    if !set.email { return }
+    let address = mail_address(dir)
+    let .Some(server) = server_of(address) else { return }
+    let .Some(password) = kept_password(address) else { note_mail(dir, .NoPassword); return }
+    loop () {
+        let names = waiting(dir, MAIL)
+        if names.is_empty() { return }
+        while names.len() > MOST_IN_ONE { let _ = names.pop() catch { _ => "" } }
+        let how = post(mail_settings(server, address, password, "Someone touched your Mac", letter(names), names), outbox(dir, MAIL))
+        note_mail(dir, how)
+        if how != .Yes { return }
+        for n in names { std.sys.Fs.remove("${outbox(dir, MAIL)}/${n}") catch { _ => return } }
+        continue()
+    }
+}
+
+// ---- iCloud Drive -------------------------------------------------------------------------------
+
+fn cloud_drive(home: str) -> str { "${home}/Library/Mobile Documents/com~apple~CloudDocs" }
+
+/// Makes No Touchy's folder in iCloud Drive, which is also when macOS asks the owner whether No Touchy may use it.
+pub fn make_cloud(home: str) -> bool needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(cloud_drive(home)) catch { _ => false }) { return false }
+    std.sys.Fs.make_dir_all("${cloud_drive(home)}/No Touchy") catch { _ => return false }
+    std.sys.write_text("${cloud_drive(home)}/No Touchy/About this folder.txt", "No Touchy puts a copy of its photos here when someone touches your Mac while it is locked.\nDelete them whenever you like. No Touchy never deletes anything here.\n") catch { _ => return false }
+    true
+}
+
+pub fn to_cloud(dir: str, home: str) needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(cloud_drive(home)) catch { _ => false }) { return }
+    std.sys.Fs.make_dir_all("${cloud_drive(home)}/No Touchy") catch { _ => return }
+    for n in waiting(dir, CLOUD) {
+        let from = "${outbox(dir, CLOUD)}/${n}"
+        let data = std.sys.Fs.read(from) catch { _ => continue }
+        std.sys.Fs.write_atomic("${cloud_drive(home)}/No Touchy/${n}", data.view_of()) catch { _ => return }
+        std.sys.Fs.remove(from) catch { _ => return }
+    }
+}
+
+// ---- the password -------------------------------------------------------------------------------
+
+fn entry_of(address: str) -> Obj needs { std.Unsafe, Apple } {
+    let d = Apple.make(Apple.table_class())
+    put(d, std.ffi.cstr_static("kSecClass"), apple(std.ffi.cstr_static("kSecClassGenericPassword")))
+    with_text("No Touchy email alerts") { t => put(d, std.ffi.cstr_static("kSecAttrService"), t) }
+    with_text(address) { t => put(d, std.ffi.cstr_static("kSecAttrAccount"), t) }
+    d
+}
+
+pub fn forget_password(address: str) needs { std.Unsafe, Apple } {
+    let d = entry_of(address)
+    defer Apple.release(d)
+    let _ = Apple.item_delete(d)
+}
+
+/// Puts the password into the Mac's Keychain, in place of an older one.
+pub fn keep_password(address: str, password: str) -> bool needs { std.Unsafe, Apple } {
+    forget_password(address)
+    let d = entry_of(address)
+    defer Apple.release(d)
+    let data = to_apple(std.bytes.of_str(password).view_of())
+    defer Apple.drop(data)
+    put(d, std.ffi.cstr_static("kSecValueData"), data)
+    Apple.item_add(d, .None) == 0
+}
+
+pub fn kept_password(address: str) -> Option<str> needs { std.Unsafe, Apple } {
+    let d = entry_of(address)
+    defer Apple.release(d)
+    put(d, std.ffi.cstr_static("kSecReturnData"), apple(std.ffi.cstr_static("kCFBooleanTrue")))
+    let .Some(got) = found_item(d) else { return .None }
+    defer Apple.drop(got)
+    let words = std.text.from_utf8(from_apple(got)) catch { _ => return .None }
+    .Some(words)
+}

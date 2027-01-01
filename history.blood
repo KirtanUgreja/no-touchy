@@ -1,0 +1,98 @@
+/// Sorts the saved photos and logs into visits: one for each time the Mac was locked and something happened.
+/// Everything is told from the files' names. Calls nothing of Apple's.
+namespace notouchy
+
+pub const LOG_END: str = " what happened.txt"
+/// `2027-01-01 17.22.06`
+pub const STAMP_LEN: u64 = 19
+
+@derive(Eq)
+pub struct Visit {
+    /// When the Mac was locked, or the first photo if its log is gone.
+    pub stamp: str
+    pub log: Option<str>
+    /// File names, oldest first.
+    pub photos: Vec<str>
+}
+
+/// Whether No Touchy named this file. Nothing else in the folder is shown or deleted.
+pub fn ours(name: str) -> bool {
+    if name.len() <= STAMP_LEN + 1 || !(name.ends_with(".jpg") || name.ends_with(LOG_END)) { return false }
+    let form = "0000-00-00 00.00.00 "
+    for i in 0..form.len() {
+        let b = name.byte(i)
+        if form.byte(i) == '0' { if b < '0' || b > '9' { return false } } else if b != form.byte(i) { return false }
+    }
+    !name.contains("/")
+}
+
+pub fn stamp_of(name: str) -> str { "${name[0..STAMP_LEN]}" }
+
+/// Why a photo was taken, as its name says.
+pub fn why_of(name: str) -> str {
+    let s = "${name[STAMP_LEN + 1..name.len()]}"
+    s.replace(".jpg", "").replace(", too dark", "")
+}
+
+pub fn too_dark(name: str) -> bool { name.contains(", too dark") }
+
+/// The visits, newest first. `names` may come in any order.
+pub fn visits(names: Vec<str>) -> Vec<Visit> {
+    let all: Vec<str> = []
+    for n in names { if ours(n) { all.push(n.clone()) } }
+    all.sort()
+    let out: Vec<Visit> = []
+    for n in all {
+        if n.ends_with(LOG_END) { out.push(Visit { stamp: stamp_of(n), log: .Some(n.clone()), photos: [] }); continue }
+        if out.is_empty() { out.push(Visit { stamp: stamp_of(n), log: .None, photos: [] }) }
+        let last = out.len() - 1
+        out[last].photos.push(n.clone())
+    }
+    let back: Vec<Visit> = []
+    for i in 0..out.len() { back.push(out[out.len() - 1 - i].clone()) }
+    back
+}
+
+/// The files from before `cutoff`, which is written like a stamp.
+pub fn expired(names: Vec<str>, cutoff: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if cutoff.len() != STAMP_LEN { return out }
+    for n in names { if ours(n) && before(stamp_of(n), cutoff) { out.push(n.clone()) } }
+    out
+}
+
+fn before(a: str, b: str) -> bool {
+    for i in 0..std.num.min(a.len(), b.len()) { if a.byte(i) != b.byte(i) { return a.byte(i) < b.byte(i) } }
+    a.len() < b.len()
+}
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// `Today, 17:22`, or the date. `today` and `yesterday` are written like the start of a stamp.
+pub fn spoken(stamp: str, today: str, yesterday: str) -> str {
+    let day = stamp[0..10]
+    let time = "${stamp[11..13]}:${stamp[14..16]}"
+    if day == today { return "Today, $time" }
+    if day == yesterday { return "Yesterday, $time" }
+    let m = std.num.parse_u64(stamp[5..7]) catch { _ => 0 }
+    let d = std.num.parse_u64(stamp[8..10]) catch { _ => 0 }
+    if m < 1 || m > 12 { return "$day, $time" }
+    "$d ${MONTHS[m - 1]} ${stamp[0..4]}, $time"
+}
+
+/// What happened in a visit, in a few words: each reason for a photo once.
+pub fn Visit.summary(v: Visit) -> str {
+    let seen: Vec<str> = []
+    for p in v.photos { let w = why_of(p); if w != "report" && !seen.contains(w) { seen.push(w) } }
+    if seen.is_empty() { return if v.photos.is_empty() { "Unlocked in time, no photos kept" } else { "Photos while the alarm went" } }
+    capital(std.text.join(seen, ", "))
+}
+
+/// `s` with a capital letter in front.
+pub fn capital(s: str) -> str {
+    if s.is_empty() { return "" }
+    let b = std.bytes.Bytes.new()
+    b.push_byte(std.text.ascii_upper(s.byte(0)))
+    for i in 1..s.len() { b.push_byte(s.byte(i)) }
+    b.to_str() catch { _ => s.clone() }
+}

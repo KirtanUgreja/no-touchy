@@ -1,0 +1,35 @@
+/// Reads what macOS's lock screen writes down when it refuses someone. It never writes the password itself.
+namespace notouchy
+
+/// Lines worth hearing of. `log stream` is asked for these only.
+pub const REFUSED: str = "process == \"loginwindow\" AND (eventMessage CONTAINS \"INCORRECT password\" OR eventMessage CONTAINS \"APEventTouchIDNoMatch\")"
+
+/// How long after a finger that did not match the lock screen may still complain about it.
+const FINGER: f64 = 2.0
+
+/// How many wrong passwords `log` tells of. A finger that did not match writes the same line, and is left out:
+/// the owner's own wet finger does that.
+pub fn wrong_passwords(log: str) -> u64 {
+    let n: u64 = 0
+    let finger: f64 = -100.0
+    for line in log.lines() {
+        if line.starts_with("Filtering") { continue }
+        let .Some(at) = seconds(line) else { continue }
+        if line.contains("APEventTouchIDNoMatch") { finger = at; continue }
+        if line.contains("INCORRECT password") && (at - finger < 0.0 || at - finger > FINGER) { n += 1 }
+    }
+    n
+}
+
+/// The time of day a line begins with, in seconds: `2027-01-01 16:41:07.136 …`.
+priv fn seconds(line: str) -> Option<f64> {
+    if line.len() < 23 { return .None }
+    let out: f64 = 0.0
+    for p in [(11u64, 3600.0f64), (14, 60.0), (17, 1.0), (20, 0.01)] {
+        let a = line.byte(p.0)
+        let b = line.byte(p.0 + 1)
+        if a < '0' || a > '9' || b < '0' || b > '9' { return .None }
+        out += ((a - '0').to_f64() * 10.0 + (b - '0').to_f64()) * p.1
+    }
+    .Some(out)
+}

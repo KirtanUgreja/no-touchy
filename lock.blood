@@ -1,0 +1,226 @@
+/// Locks photos and logs, so that only the owner's fingerprint or password opens them.
+///
+/// Three small files in No Touchy's folder hold the lock. `lock.public` seals, which the part that watches does
+/// while the Mac is locked and nobody can be asked. `lock.private` opens what was sealed, and is itself
+/// sealed by a key that never leaves this Mac's security chip. `lock.chip` says which one, and the chip uses
+/// it only after Touch ID or the password. No Apple account or keychain entry is needed for any of it.
+namespace notouchy
+
+/// What a sealed file begins with. Its name stays as it was.
+pub const MARK: str = "GUARDLOCK1\n"
+
+pub fn is_sealed(data: [u8]) -> bool {
+    if data.len < MARK.len() { return false }
+    for i in 0..MARK.len() { if data[i] != MARK.byte(i) { return false } }
+    true
+}
+
+/// A constant of Apple's, by its name.
+fn apple(name: std.ffi.CStr) -> Obj needs { std.Unsafe, Apple } { Apple.find_symbol(-2, name).read() }
+
+fn how() -> Obj needs { std.Unsafe, Apple } { apple(std.ffi.cstr_static("kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM")) }
+
+fn to_apple(data: [u8]) -> Obj needs { Apple } { Apple.data_new(.None, data) }
+
+fn from_apple(d: Obj) -> Vec<u8> needs { Apple } {
+    let n = Apple.size(d)
+    let out = Vec.filled<u8>(n, 0)
+    if n > 0 { Apple.data_get(d, 0, n.to_i64(), mut out) }
+    out
+}
+
+fn put(d: Obj, key: std.ffi.CStr, v: Obj) needs { std.Unsafe, Apple } { Apple.put(d, v, apple(key)) }
+
+/// A kind of key that both of No Touchy's are.
+fn curve() -> Obj needs { std.Unsafe, Apple } {
+    let d = Apple.make(Apple.table_class())
+    put(d, std.ffi.cstr_static("kSecAttrKeyType"), apple(std.ffi.cstr_static("kSecAttrKeyTypeECSECPrimeRandom")))
+    let bits: i32 = 256
+    let n = Apple.number_raw(.None, 9, mut bits)
+    put(d, std.ffi.cstr_static("kSecAttrKeySizeInBits"), n)
+    Apple.drop(n)
+    d
+}
+
+fn read_key(raw: [u8], private: bool) -> Option<Obj> needs { std.Unsafe, Apple } {
+    let d = curve()
+    defer Apple.release(d)
+    put(d, std.ffi.cstr_static("kSecAttrKeyClass"), apple(if private { std.ffi.cstr_static("kSecAttrKeyClassPrivate") } else { std.ffi.cstr_static("kSecAttrKeyClassPublic") }))
+    let data = to_apple(raw)
+    defer Apple.drop(data)
+    Apple.key_read(data, d, .None)
+}
+
+/// Ask for the fingerprint or the password before the chip's key is used, and keep that key to this Mac.
+fn guarded() -> Option<Obj> needs { std.Unsafe, Apple } {
+    let .Some(made) = Apple.access(.None, apple(std.ffi.cstr_static("kSecAttrAccessibleWhenUnlockedThisDeviceOnly")), 0x40000001, .None) else { return .None }
+    .Some(made)
+}
+
+/// Seals `data` with the public key. `None` if that fails.
+pub fn seal(public: Obj, data: [u8]) -> Option<Vec<u8>> needs { std.Unsafe, Apple } {
+    let plain = to_apple(data)
+    defer Apple.drop(plain)
+    let .Some(got) = Apple.encrypt(public, how(), plain, .None) else { return .None }
+    defer Apple.drop(got)
+    let out = std.bytes.Bytes.with_capacity(Apple.size(got) + MARK.len())
+    out.push_str(MARK)
+    out.push_bytes(from_apple(got).view_of())
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+/// Opens what `seal` made. `None` if it was sealed by another key, or was changed since.
+pub fn unseal(private: Obj, data: [u8]) -> Option<Vec<u8>> needs { std.Unsafe, Apple } {
+    if !is_sealed(data) { return .None }
+    let sealed = to_apple(data[MARK.len()..data.len])
+    defer Apple.drop(sealed)
+    let .Some(got) = Apple.decrypt(private, how(), sealed, .None) else { return .None }
+    defer Apple.drop(got)
+    .Some(from_apple(got))
+}
+
+/// A fresh pair of keys: the public one, and the private one.
+pub fn new_keys() -> Option<(Obj, Obj)> needs { std.Unsafe, Apple } {
+    let d = curve()
+    defer Apple.release(d)
+    let .Some(private) = Apple.key_make(d, .None) else { return .None }
+    let .Some(public) = Apple.key_public(private) else { Apple.drop(private); return .None }
+    .Some((public, private))
+}
+
+fn raw_key(k: Obj) -> Vec<u8> needs { Apple } {
+    let .Some(d) = Apple.key_write(k, .None) else { return [] }
+    defer Apple.drop(d)
+    from_apple(d)
+}
+
+/// The key that seals, if the lock is on.
+pub fn public_key(dir: str) -> Option<Obj> needs { std.Unsafe, Apple, std.sys.Fs } {
+    read_key(std.sys.Fs.read("${dir}/lock.public") catch { _ => return .None }, false)
+}
+
+pub fn lock_is_on(dir: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("${dir}/lock.public") catch { _ => false } }
+
+/// Makes a lock, but leaves it off: `lock.new` becomes `lock.public` once the owner has opened it for the first time.
+pub fn make_lock(dir: str) -> bool needs { std.Unsafe, Apple, std.sys.Fs } {
+    let .Some(access) = guarded() else { return false }
+    defer Apple.drop(access)
+    let own = Apple.make(Apple.table_class())
+    defer Apple.release(own)
+    put(own, std.ffi.cstr_static("kSecAttrAccessControl"), access)
+    // Said outright, or macOS wants to put the key in a keychain that only apps with an Apple account may use.
+    put(own, std.ffi.cstr_static("kSecAttrIsPermanent"), apple(std.ffi.cstr_static("kCFBooleanFalse")))
+    let d = curve()
+    defer Apple.release(d)
+    put(d, std.ffi.cstr_static("kSecAttrTokenID"), apple(std.ffi.cstr_static("kSecAttrTokenIDSecureEnclave")))
+    put(d, std.ffi.cstr_static("kSecPrivateKeyAttrs"), own)
+    let .Some(chip) = Apple.key_make(d, .None) else { return false }
+    defer Apple.drop(chip)
+    let .Some(chip_public) = Apple.key_public(chip) else { return false }
+    defer Apple.drop(chip_public)
+    let .Some(about) = Apple.key_about(chip) else { return false }
+    defer Apple.drop(about)
+    let .Some(name) = with_text("toid") { k => Apple.lookup(about, k) } else { return false }
+    let .Some(keys) = new_keys() else { return false }
+    defer { Apple.drop(keys.0); Apple.drop(keys.1) }
+    let .Some(wrapped) = seal(chip_public, raw_key(keys.1).view_of()) else { return false }
+    for f in [("lock.chip", from_apple(name)), ("lock.private", wrapped), ("lock.new", raw_key(keys.0))] {
+        std.sys.Fs.write("${dir}/${f.0}", f.1.clone()) catch { _ => return false }
+    }
+    true
+}
+
+/// Takes the lock away. Only for when nothing sealed is left.
+pub fn drop_lock(dir: str) needs { std.sys.Fs } {
+    for f in ["lock.public", "lock.new", "lock.private", "lock.chip"] { std.sys.Fs.remove("${dir}/${f}") catch { _ => {} } }
+}
+
+/// A question to the owner that is waiting for Touch ID or the password.
+@derive(Copy)
+pub struct Asked { priv context: Obj, priv cell: std.ffi.MutPtr<u64> }
+
+pub enum Reply {
+    Waiting
+    Yes
+    /// The owner, or macOS, called it off.
+    No
+    /// macOS could not ask.
+    Failed
+}
+
+/// Asks for Touch ID or the password, without waiting for the answer. macOS puts "No Touchy is trying to" ahead of `why`.
+pub fn ask(why: str) -> Option<Asked> needs { std.Unsafe, Apple, objc.BlockSys, objc.BlockRuntime } {
+    ask_through(Apple.make(Apple.context_class()), why)
+}
+
+fn ask_through(context: Obj, why: str) -> Option<Asked> needs { std.Unsafe, Apple, objc.BlockSys, objc.BlockRuntime } {
+    let .Some(access) = guarded() else { return .None }
+    defer Apple.drop(access)
+    // Never given back: a late answer may still come to it.
+    let cell = Apple.cell(1, 8)
+    let done = Apple.on_reply() { yes, err =>
+        let code: i64 = if err is .Some(e) { Apple.error_code(e) } else { 0 }
+        // -2, -4 and -9: called off by the owner, by macOS and by No Touchy.
+        let _ = Apple.fill(cell, if yes { 1 } else if code == -2 || code == -4 || code == -9 { 2 } else { 3 }, 1)
+    }
+    // 5, a key exchange: that is how this kind of key opens things. Asking for 4, to decrypt, is refused at once.
+    with_text(why) { w => Apple.ask_owner(context, access, 5, w, done) }
+    objc.block_release(move done)
+    .Some(Asked { context, cell })
+}
+
+pub fn Asked.reply(a: Asked) -> Reply needs { std.Unsafe } { match a.cell.read() { 0 => .Waiting, 1 => .Yes, 2 => .No, _ => .Failed } }
+
+/// Forgets the question and the answer: the chip's key needs a new one after this.
+pub fn Asked.over(a: Asked) needs { Apple } { Apple.call_off(a.context); Apple.release(a.context) }
+
+/// The private key, once the owner said yes.
+pub fn private_key(dir: str, a: Asked) -> Option<Obj> needs { std.Unsafe, Apple, std.sys.Fs } {
+    let chip = to_apple(std.sys.Fs.read("${dir}/lock.chip") catch { _ => return .None })
+    defer Apple.drop(chip)
+    let wrapped = std.sys.Fs.read("${dir}/lock.private") catch { _ => return .None }
+    let d = curve()
+    defer Apple.release(d)
+    put(d, std.ffi.cstr_static("kSecAttrKeyClass"), apple(std.ffi.cstr_static("kSecAttrKeyClassPrivate")))
+    put(d, std.ffi.cstr_static("kSecAttrTokenID"), apple(std.ffi.cstr_static("kSecAttrTokenIDSecureEnclave")))
+    with_text("toid") { k => Apple.put(d, chip, k) }
+    put(d, std.ffi.cstr_static("kSecUseAuthenticationContext"), a.context)
+    let none = to_apple([])
+    defer Apple.drop(none)
+    let .Some(key) = Apple.key_read(none, d, .None) else { return .None }
+    defer Apple.drop(key)
+    let .Some(raw) = unseal(key, wrapped.view_of()) else { return .None }
+    read_key(raw.view_of(), true)
+}
+
+/// Seals every photo and log that is not sealed yet. Answers how many could not be.
+pub fn seal_all(dir: str, public: Obj) -> u64 needs { std.Unsafe, Apple, std.sys.Fs } {
+    rewrite(dir) { data => if is_sealed(data) { Option<Option<Vec<u8>>>.None } else { .Some(seal(public, data)) } }
+}
+
+/// Opens every sealed photo and log, for good. Answers how many could not be.
+pub fn unseal_all(dir: str, private: Obj) -> u64 needs { std.Unsafe, Apple, std.sys.Fs } {
+    rewrite(dir) { data => if is_sealed(data) { Option<Option<Vec<u8>>>.Some(unseal(private, data)) } else { .None } }
+}
+
+/// Replaces files by what `change` makes of them: nothing to do, or the new content, or a failure. A file that fails stays as it was.
+fn rewrite(dir: str, change: [u8] -> Option<Option<Vec<u8>>>) -> u64 needs { std.sys.Fs } {
+    let failed: u64 = 0
+    for n in photo_files(dir) {
+        if !ours(n) { continue }
+        let path = "${dir}/Photos/${n}"
+        let data = std.sys.Fs.read(path) catch { _ => { failed += 1; continue } }
+        let .Some(made) = change(data.view_of()) else { continue }
+        let .Some(new) = made else { failed += 1; continue }
+        std.sys.Fs.write_atomic(path, new.view_of()) catch { _ => failed += 1 }
+    }
+    failed
+}
+
+/// A file as it was before it was sealed, if it was. `None` while the lock is shut.
+pub fn read_open(path: str, private: Option<Obj>) -> Option<Vec<u8>> needs { std.Unsafe, Apple, std.sys.Fs } {
+    let data = std.sys.Fs.read(path) catch { _ => return .None }
+    if !is_sealed(data.view_of()) { return .Some(data) }
+    let .Some(k) = private else { return .None }
+    unseal(k, data.view_of())
+}

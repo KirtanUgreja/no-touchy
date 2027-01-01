@@ -1,0 +1,168 @@
+namespace notouchy
+
+fn with_photos() -> State {
+    let s = State { dir: "/guard", today: "2027-01-01", yesterday: "2026-12-31" }
+    s.take_in([
+        "2027-01-01 17.21.32 what happened.txt", "2027-01-01 17.22.06 picked up.jpg",
+        "2027-01-01 17.22.24 what happened.txt", "2027-01-01 17.22.43 wrong password.jpg", "2027-01-01 17.22.49 typing.jpg", "notes.txt",
+    ])
+    s
+}
+
+test "deleting a visit takes its photos and its log, and nothing else" {
+    let s = with_photos()
+    assert s.doomed("2027-01-01 17.21.32") == ["2027-01-01 17.22.06 picked up.jpg", "2027-01-01 17.21.32 what happened.txt"]
+    assert s.doomed("2027-01-01 17.22.49 typing.jpg") == ["2027-01-01 17.22.49 typing.jpg"]
+    assert s.doomed("all").len() == 5 && !s.doomed("all").contains("notes.txt")
+    assert s.doomed("notes.txt").is_empty() && s.doomed("../settings.txt").is_empty() && s.doomed("").is_empty()
+}
+
+test "a photo knows its neighbours, and a deleted one closes" {
+    let s = with_photos()
+    s.open = "2027-01-01 17.22.43 wrong password.jpg"
+    assert s.beside(true) == .Some("2027-01-01 17.22.49 typing.jpg") && s.beside(false) is .None
+    assert s.wanted().len() == 1
+    s.take_in(["2027-01-01 17.22.06 picked up.jpg"])
+    assert s.open.is_empty() && s.wanted().len() == 1
+}
+
+/// Set NOTOUCHY_SHOTS to a folder to draw every screen there as a PNG. Photos are grey there, unless NOTOUCHY_PHOTO names one.
+priv fn shot(mut s: State, path: str, photo: str, tall: f32 = WIN_H) needs { ui.WindowHost, std.sys.Fs } {
+    let scene = ui.Scene.open<Msg>(2048, WIN_W, tall)
+    let sh = ui.Window.open(WIN_W, tall, "shot", if s.dark { .Dark } else { .Light }, .Headless {})
+    defer sh.close()
+    scene.prefer(.Instant)
+    if !photo.is_empty() {
+        let data = std.sys.Fs.read(photo) catch { _ => [] }
+        for w in s.wanted() {
+            let got = image.jpeg_decode(data.view_of(), image.Caps {}, if w.1 { 8 } else { 2 }) catch { _ => return }
+            s.pictures.push(Picture { name: w.0.clone(), whole: w.1, image: sh.upload_image(got.pixels.view_of(), got.w.to_u64(), got.h.to_u64()) })
+        }
+    }
+    for _i in 0..3u64 {
+        scene.invalidate()
+        let kind = scene.step_host_with(s, mut sh) { s, mut v => draw(s, mut v) }
+        sh.encode(scene, kind)
+        let _ = ui.Window.present_offscreen(mut sh, mut scene, kind, false)
+    }
+    assert sh.screenshot(path)
+}
+
+test "every screen can be drawn" {
+    provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.sys.Env.var("NOTOUCHY_SHOTS") ?? ""
+        let photo = std.sys.Env.var("NOTOUCHY_PHOTO") ?? ""
+        if dir.is_empty() { return }
+        for dark in [true, false] {
+            let name = if dark { "dark" } else { "light" }
+            let s = with_photos()
+            s.dark = dark
+            s.bytes = 2400000
+            s.log_of = "2027-01-01 17.21.32"
+            s.log = "17:21:32  locked\n17:21:37  watching\n17:22:05  picked up\n17:22:07  photo saved (picked up), 410 KB\n17:22:10  ALARM\n17:22:14  unlocked\n"
+            shot(mut s, "$dir/history-$name.png", photo)
+            s.open = "2027-01-01 17.22.43 wrong password.jpg"
+            shot(mut s, "$dir/photo-$name.png", photo)
+            s.open = ""
+            s.page = .Settings
+            s.set.set_rule(TYPED, Rule { photo: true, sound: 0 })
+            s.set.set_rule(CHARGER, Rule { photo: false, sound: 1 })
+            s.sure = "all"
+            s.note = "Photos and logs are locked from now on"
+            shot(mut s, "$dir/settings-$name.png", photo, 1260.0)
+            s.note = ""
+            s.sure = ""
+            s.set.icloud = true
+            s.mail_form = true
+            s.typed = "someone@gmail.com"
+            s.news = News { word: .Newer, version: "9.0.0" }
+            shot(mut s, "$dir/alerts-$name.png", photo, 1560.0)
+            let shut = with_photos()
+            shut.dark = dark
+            shut.locked = true
+            shot(mut shut, "$dir/locked-$name.png", photo)
+            let none = State { dir: "", dark }
+            shot(mut none, "$dir/empty-$name.png", "")
+        }
+    }
+}
+
+test "deleting asks first, and downloading copies" {
+    provide { std.Unsafe, Apple, objc.BlockSys, objc.DarwinBlockRuntime, std.sys.MemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let home = std.sys.Env.var("HOME") ?? ""
+        std.sys.Fs.make_dir_all("/guard/Photos") catch { _ => assert false }
+        std.sys.Fs.make_dir_all("$home/Downloads") catch { _ => assert false }
+        let one = "2027-01-01 17.22.06 picked up.jpg"
+        for n in [one.clone(), "2027-01-01 17.22.49 typing.jpg", "notes.txt"] { std.sys.write_text("/guard/Photos/$n", "x") catch { _ => assert false } }
+        let cmds = ui.Cmds.new<Msg>()
+        let s = State { dir: "/guard" }
+        update(mut s, .Poll, mut cmds)
+        assert s.visits.len() == 1 && s.bytes == 2
+        update(mut s, .Save(one.clone()), mut cmds)
+        assert std.sys.Fs.exists("$home/Downloads/No Touchy $one") ?? false
+        update(mut s, .Delete(one.clone()), mut cmds)
+        assert s.names.contains(one)
+        update(mut s, .Ask(one.clone()), mut cmds)
+        update(mut s, .Go(.Settings), mut cmds)
+        update(mut s, .Delete(one.clone()), mut cmds)
+        assert s.names.contains(one)
+        update(mut s, .Ask(one.clone()), mut cmds)
+        update(mut s, .Delete(one.clone()), mut cmds)
+        assert !s.names.contains(one) && s.names.len() == 2
+        update(mut s, .Ask("all"), mut cmds)
+        update(mut s, .Delete("all"), mut cmds)
+        assert s.names == ["notes.txt"]
+        update(mut s, .SetMode(.Library), mut cmds)
+        assert (saved_settings("/guard") ?? Settings {}).mode == .Library
+    }
+}
+
+test "the window goes from locked to open and back, and shows nothing while locked" {
+    provide { std.Unsafe, Apple, objc.BlockSys, objc.DarwinBlockRuntime, std.sys.MemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let .Some(keys) = new_keys() else { assert false; return }
+        std.sys.Fs.make_dir_all("/guard/Photos") catch { _ => assert false }
+        std.sys.write_text("/guard/Photos/2027-01-01 17.21.32 what happened.txt", "told") catch { _ => assert false }
+        std.sys.write_text("/guard/Photos/2027-01-01 17.22.06 picked up.jpg", "x") catch { _ => assert false }
+        std.sys.Fs.write("/guard/lock.public", raw_key(keys.0)) catch { _ => assert false }
+        assert seal_all("/guard", keys.0) == 0
+        let cmds = ui.Cmds.new<Msg>()
+        let s = State { dir: "/guard" }
+        update(mut s, .Poll, mut cmds)
+        assert s.hidden() && s.wanted().is_empty()
+        update(mut s, .Log("2027-01-01 17.21.32"), mut cmds)
+        assert s.log.is_empty()
+        update(mut s, .Log("2027-01-01 17.21.32"), mut cmds)
+        s.key = .Some(keys.1)
+        assert s.wanted().len() == 1
+        update(mut s, .Log("2027-01-01 17.21.32"), mut cmds)
+        assert s.log == "told"
+        s.open = "2027-01-01 17.22.06 picked up.jpg"
+        update(mut s, .Relock, mut cmds)
+        assert s.hidden() && s.log.is_empty() && s.open.is_empty() && s.wanted().is_empty()
+        // A lock that can no longer be opened goes once everything is deleted.
+        update(mut s, .Ask("all"), mut cmds)
+        update(mut s, .Delete("all"), mut cmds)
+        assert !s.locked && s.names.is_empty() && !lock_is_on("/guard")
+    }
+}
+
+test "opening the window asks once, and being away for a minute locks it again" {
+    provide { std.Unsafe, Apple } {
+        let .Some(keys) = new_keys() else { assert false; return }
+        let s = State { dir: "", locked: true }
+        assert !s.greet(false, 1.0)
+        assert s.greet(true, 2.0)
+        // Called off: the button is there, and nothing nags.
+        assert !s.greet(true, 3.0) && !s.greet(true, 300.0)
+        s.key = .Some(keys.1)
+        assert !s.greet(false, 400.0) && !s.greet(false, 459.0) && !s.hidden()
+        assert !s.greet(true, 459.5) && !s.greet(false, 460.0)
+        assert !s.greet(false, 519.0) && !s.hidden()
+        assert !s.greet(false, 520.0) && s.hidden()
+        assert s.greet(true, 521.0)
+        let open = State { dir: "" }
+        assert !open.greet(true, 2.0)
+        let busy = State { dir: "", locked: true, page: .Settings }
+        assert !busy.greet(true, 2.0)
+    }
+}

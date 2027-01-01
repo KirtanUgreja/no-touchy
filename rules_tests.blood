@@ -1,0 +1,36 @@
+namespace notouchy
+
+test "settings come back as they were written" {
+    let s = Settings { mode: .Library, voice: false, days: 7 }
+    s.set_rule(TYPED, Rule { photo: false, sound: 1 })
+    assert read_settings(s.text()) == .Some(s)
+    assert read_settings(Settings {}.text()) == .Some(Settings {})
+}
+
+test "half a settings file is not believed, and odd values are put right" {
+    let whole = Settings {}.text()
+    assert read_settings("") is .None
+    assert read_settings(whole[0..30]) is .None
+    let odd = read_settings("mode=what\ndays=900\ncafe=p2 p9\nend\n") ?? Settings { days: 3 }
+    assert odd == Settings {}
+    assert (read_settings("days=0\nend\n") ?? Settings {}).days == 1
+}
+
+test "each mode keeps its own rules" {
+    let s = Settings {}
+    s.set_rule(LID, Rule { photo: false, sound: 0 })
+    s.mode = .Library
+    assert s.rules() == quiet_rules()
+    s.set_rule(USB, Rule { photo: true, sound: 2 })
+    s.mode = .Cafe
+    assert !s.rules().all[LID].photo && s.rules().all[USB] == Rule {}
+}
+
+test "turning the voice or the alarm off works everywhere" {
+    let s = Settings { alarm: false }
+    assert s.in_force().all[MOVED].sound == WARNING_SOUND
+    s.voice = false
+    assert s.in_force().all[MOVED].sound == SILENT_SOUND
+    s.alarm = true
+    assert s.in_force().all[MOVED].sound == ALARM_SOUND
+}

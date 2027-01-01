@@ -1,0 +1,157 @@
+/// Plays the spoken warning and the alarm, sound files in the app from `sounds/`. `warning-plain.wav` is for when no photo
+/// was taken. If a recording is missing, the Mac says the line in its own voice.
+namespace notouchy
+
+/// The warning comes again after this many seconds, and the siren waits this long for it to be said.
+const AGAIN: f64 = 20.0
+const SAYING: f64 = 5.8
+/// The sound is turned up to at least this while the alarm goes, and put back after it.
+const LOUDNESS: u64 = 75
+
+const WARNING: str = "No touchy! This laptop is locked and guarded. Your photo has been saved."
+const PLAIN: str = "No touchy! This laptop is locked and guarded. Please step away."
+
+/// What says a line: a recording, or the Mac's own voice.
+pub struct Line {
+    priv words: str
+    priv recording: Option<Obj>
+    priv speaker: Obj
+}
+
+pub fn Line.find(photo: bool) -> Line needs { Apple } {
+    Line {
+        words: if photo { WARNING } else { PLAIN },
+        recording: sound(if photo { "warning" } else { "warning-plain" }),
+        speaker: Apple.make(Apple.speaker_class()),
+    }
+}
+
+pub fn Line.say(l: Line) needs { Apple } {
+    if l.recording is .Some(s) { let _ = Apple.play(s); return }
+    let _ = with_text(l.words) { t => Apple.speak(l.speaker, t) }
+}
+
+pub fn Line.hush(l: Line) needs { Apple } {
+    if l.recording is .Some(s) { let _ = Apple.stop_sound(s) }
+    Apple.stop_speaking(l.speaker)
+}
+
+pub struct Voice {
+    /// What is said when a photo was taken, and when none was.
+    priv warning: Line
+    priv plain: Line
+    priv siren: Option<Obj>
+    priv on: bool = false
+    priv talks: bool = true
+    priv loud: bool = true
+    priv photo: bool = true
+    priv sounding: bool = false
+    priv said: f64 = 0.0
+    /// The line that puts the volume back. Also in this file while the alarm goes, in case No Touchy is ended meanwhile.
+    priv before: str = ""
+    priv note: str
+}
+
+pub fn sound(name: str) -> Option<Obj> needs { Apple } {
+    let .Some(s) = with_text(name) { n => Apple.sound_named(Apple.sound_class(), n) } else { return .None }
+    .Some(Apple.retain(s))
+}
+
+pub fn Voice.find(dir: str) -> Voice needs { Apple } {
+    let alarm = sound("alarm")
+    if alarm is .Some(s) { Apple.set_loops(s, true) }
+    Voice { warning: Line.find(true), plain: Line.find(false), siren: alarm, note: "${dir}/volume.txt" }
+}
+
+/// Whether the alarm was found in the app. The warning can always be said.
+pub fn Voice.whole(v: Voice) -> bool { v.siren.is_some() }
+
+/// Starts, or goes on with other sounds: `talks` for the voice, `loud` for the alarm after it. `photo` says that one was taken.
+pub fn Voice.start(mut v: Voice, now: f64, talks: bool, loud: bool, photo: bool) needs { Apple, std.sys.Process, std.sys.Fs } {
+    v.talks = talks
+    v.loud = loud
+    v.photo = photo
+    if v.on { return }
+    v.on = true
+    v.turn_up()
+    v.say(now)
+}
+
+priv fn Voice.hush(v: Voice) needs { Apple } {
+    v.warning.hush()
+    v.plain.hush()
+    if v.siren is .Some(s) { let _ = Apple.stop_sound(s) }
+}
+
+priv fn Voice.say(mut v: Voice, now: f64) needs { Apple } {
+    v.hush()
+    v.sounding = false
+    v.said = now
+    if !v.talks { return }
+    if v.photo { v.warning.say() } else { v.plain.say() }
+}
+
+/// Goes from the warning to the alarm and back.
+pub fn Voice.go_on(mut v: Voice, now: f64) needs { Apple } {
+    if !v.on { return }
+    if v.talks && now - v.said > AGAIN { v.say(now); return }
+    if v.loud && !v.sounding && (!v.talks || now - v.said > SAYING) {
+        v.sounding = true
+        if v.siren is .Some(s) { let _ = Apple.play(s) }
+    }
+}
+
+pub fn Voice.stop(mut v: Voice) needs { Apple, std.sys.Process, std.sys.Fs } {
+    if !v.on { return }
+    v.on = false
+    v.sounding = false
+    v.hush()
+    v.turn_back()
+}
+
+/// Puts the volume back to what it was before the alarm, also an alarm of a No Touchy that was ended during it.
+pub fn Voice.turn_back(mut v: Voice) needs { std.sys.Process, std.sys.Fs } {
+    if v.before.is_empty() { v.before = std.sys.Fs.read_text(v.note) catch { _ => return } }
+    if v.before.starts_with("set volume output volume ") { let _ = script(v.before) }
+    v.before = ""
+    std.sys.Fs.remove(v.note) catch { _ => {} }
+}
+
+/// The volume now, as macOS says it.
+pub fn volume_now() -> str needs { std.sys.Process } { script("output volume of (get volume settings) & \" \" & output muted of (get volume settings)") }
+
+pub fn Voice.turn_up(mut v: Voice) needs { std.sys.Process, std.sys.Fs } {
+    let was = volume_now()
+    let before = volume_back(was)
+    // What cannot be put back is not touched.
+    let .Some(now) = volume_of(was) else { return }
+    std.sys.write_text(v.note, before) catch { _ => return }
+    v.before = before
+    let _ = script("set volume output volume ${std.num.max(now, LOUDNESS)} without output muted")
+}
+
+/// The volume in an answer such as `50, , false`.
+pub fn volume_of(answer: str) -> Option<u64> {
+    let digits = ""
+    for i in 0..answer.len() {
+        let b = answer.byte(i)
+        if b < '0' || b > '9' { break }
+        digits = "${digits}${(b - '0').to_u64()}"
+    }
+    if digits.is_empty() { return .None }
+    let n = std.num.parse_u64(digits) catch { _ => return .None }
+    if n > 100 { .None } else { .Some(n) }
+}
+
+/// The line that puts the volume back to what `answer` says, or nothing if it cannot be told.
+pub fn volume_back(answer: str) -> str {
+    let .Some(n) = volume_of(answer) else { return "" }
+    "set volume output volume ${n} ${if answer.contains("true") { "with" } else { "without" }} output muted"
+}
+
+fn script(line: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["/usr/bin/osascript", "-e", line.clone()])
+    cmd.stdout = .Capture
+    let out = std.sys.Process.run_status(cmd) catch { _ => return "" }
+    out.stdout.clone()
+}

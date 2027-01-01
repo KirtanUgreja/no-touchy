@@ -1,0 +1,64 @@
+/// The icon in the menu bar, and its menu.
+namespace notouchy
+
+@derive(Copy, std.Eq)
+pub enum Choice { Nothing, Cafe, Library, Home, Open, Quit, Update }
+
+pub struct Menu { priv item: Obj, priv status: Obj, priv cafe: Obj, priv library: Obj, priv home: Obj, priv update: Obj, priv target: Obj }
+
+fn entry(menu: Obj, target: Obj, title: str, tag: i64) -> Obj needs { Apple } {
+    let action: Option<Obj> = if tag > 0 { .Some(Apple.sel(std.ffi.cstr_static("notouchyChoose:"))) } else { .None }
+    let i = with_text(title) { t => with_text("") { none => Apple.item_init(Apple.alloc(Apple.item_class()), t, action, none) } }
+    if tag > 0 { Apple.set_target(i, target); Apple.set_tag(i, tag) } else { Apple.set_enabled(i, false) }
+    Apple.add_item(menu, i)
+    i
+}
+
+pub fn Menu.show() -> Option<Menu> needs { Apple } {
+    let .Some(kind) = Apple.class_new(Apple.ns_object(), std.ffi.cstr_static("NoTouchyMenu"), 0) else { return .None }
+    let _ = Apple.menu_method(kind, Apple.sel(std.ffi.cstr_static("notouchyChoose:")), Apple.on_menu_fn(), std.ffi.cstr_static("v@:@"))
+    Apple.class_done(kind)
+    let .Some(target) = Apple.instance(kind, 16) else { return .None }
+    let item = Apple.retain(Apple.status_item(Apple.bar(Apple.bar_class()), -1.0))
+    let menu = Apple.make(Apple.menu_class())
+    Apple.set_auto(menu, false)
+    let status = entry(menu, target, "No Touchy", 0)
+    Apple.add_item(menu, Apple.separator(Apple.item_class()))
+    let cafe = entry(menu, target, "Café: photos and alarm", 1)
+    let library = entry(menu, target, "Library: photos, no sound", 2)
+    let home = entry(menu, target, "Home: off", 3)
+    Apple.add_item(menu, Apple.separator(Apple.item_class()))
+    let update = entry(menu, target, "Update No Touchy", 6)
+    Apple.set_hidden(update, true)
+    let _ = entry(menu, target, "Open No Touchy", 4)
+    let _ = entry(menu, target, "Quit No Touchy", 5)
+    Apple.set_menu(item, menu)
+    .Some(Menu { item: item, status: status, cafe: cafe, library: library, home: home, update: update, target: target })
+}
+
+pub fn Menu.draw(m: Menu, on: bool, mode: Mode, status: str) needs { Apple } {
+    with_text(status) { t => Apple.set_title(m.status, t) }
+    Apple.set_state(m.cafe, if mode == .Cafe { 1 } else { 0 })
+    Apple.set_state(m.library, if mode == .Library { 1 } else { 0 })
+    Apple.set_state(m.home, if mode == .Home { 1 } else { 0 })
+    let .Some(b) = Apple.button(m.item) else { return }
+    let about = if on { "No Touchy is on" } else { "No Touchy is off" }
+    with_text(about) { a =>
+        Apple.set_image(b, with_text(if on { "shield.fill" } else { "shield.slash" }) { n => Apple.symbol(Apple.image_class(), n, a) })
+        Apple.set_tip(b, a)
+    }
+}
+
+/// Shows the update in the menu, or takes it away with an empty `version`.
+pub fn Menu.offer(m: Menu, version: str) needs { Apple } {
+    Apple.set_hidden(m.update, version.is_empty())
+    with_text("Update to No Touchy ${version}") { t => Apple.set_title(m.update, t) }
+}
+
+/// What was chosen since this was last asked.
+pub fn Menu.choice(m: Menu) -> Choice needs { std.Unsafe, Apple } {
+    let room = Apple.room(m.target)
+    let n = room.read_at(0)
+    room.write_at(0, 0)
+    match n { 1 => .Cafe, 2 => .Library, 3 => .Home, 4 => .Open, 5 => .Quit, 6 => .Update, _ => .Nothing }
+}

@@ -1,0 +1,84 @@
+namespace notouchy
+
+test "what is sealed comes back the same, and only with its own key" {
+    provide { std.Unsafe, Apple } {
+        let .Some(mine) = new_keys() else { assert false; return }
+        let .Some(other) = new_keys() else { assert false; return }
+        let photo = Vec.filled<u8>(300000, 7)
+        let sealed = seal(mine.0, photo.view_of()) ?? []
+        assert is_sealed(sealed.view_of()) && sealed.len() > photo.len()
+        assert unseal(mine.1, sealed.view_of()) == .Some(photo.clone())
+        assert unseal(other.1, sealed.view_of()) is .None
+        sealed[sealed.len() - 5] = if sealed[sealed.len() - 5] == 1 { 2 } else { 1 }
+        assert unseal(mine.1, sealed.view_of()) is .None
+        assert unseal(mine.1, photo.view_of()) is .None
+    }
+}
+
+test "a key survives being written down" {
+    provide { std.Unsafe, Apple } {
+        let .Some(k) = new_keys() else { assert false; return }
+        let .Some(public) = read_key(raw_key(k.0).view_of(), false) else { assert false; return }
+        let .Some(private) = read_key(raw_key(k.1).view_of(), true) else { assert false; return }
+        assert unseal(private, (seal(public, std.bytes.of_str("hello").view_of()) ?? []).view_of()) == .Some(std.bytes.of_str("hello"))
+        assert read_key(std.bytes.of_str("rubbish").view_of(), false) is .None
+    }
+}
+
+test "the whole folder is sealed and opened, and other files are left alone" {
+    provide { std.Unsafe, Apple, std.sys.MemFs } {
+        let .Some(k) = new_keys() else { assert false; return }
+        let .Some(other) = new_keys() else { assert false; return }
+        std.sys.Fs.make_dir_all("/g/Photos") catch { _ => assert false }
+        let one = "/g/Photos/2027-01-01 17.22.06 picked up.jpg"
+        for p in [one.clone(), "/g/Photos/2027-01-01 17.21.32 what happened.txt", "/g/Photos/notes.txt"] { std.sys.write_text(p, "abc") catch { _ => assert false } }
+        assert seal_all("/g", k.0) == 0 && seal_all("/g", k.0) == 0
+        assert read_open(one, .None) is .None
+        assert read_open(one, .Some(k.1)) == .Some(std.bytes.of_str("abc"))
+        assert (std.sys.Fs.read_text("/g/Photos/notes.txt") catch { _ => "" }) == "abc"
+        // The wrong key changes nothing.
+        assert unseal_all("/g", other.1) == 2
+        assert read_open(one, .Some(k.1)) == .Some(std.bytes.of_str("abc"))
+        assert unseal_all("/g", k.1) == 0
+        assert read_open(one, .None) == .Some(std.bytes.of_str("abc"))
+    }
+}
+
+test "a new lock is made by the chip, and stays off until it was opened once" {
+    provide { std.Unsafe, Apple, std.sys.MemFs, std.sys.SystemEnv, objc.BlockSys, objc.DarwinBlockRuntime } {
+        std.sys.Fs.make_dir_all("/g") catch { _ => assert false }
+        // Not every Mac that runs the tests has the chip.
+        if !make_lock("/g") { assert (std.sys.Env.var("NOTOUCHY_CHIP") ?? "").is_empty(); return }
+        assert !lock_is_on("/g")
+        assert is_sealed((std.sys.Fs.read("/g/lock.private") catch { _ => [] }).view_of())
+        // Asked without being allowed to show anything, macOS must say that it needs the owner (-1004).
+        // A question it will never ask, such as the wrong kind of use, is -1009 and comes back the same way, so the code itself is looked at.
+        let quiet = Apple.make(Apple.context_class())
+        Apple.stay_quiet(quiet, true)
+        let .Some(access) = guarded() else { assert false; return }
+        assert refusal(quiet, access, 5) == 4
+        assert refusal(quiet, access, 4) == 9
+        // Without an answer the chip opens nothing.
+        assert private_key("/g", Asked { context: quiet, cell: Apple.cell(1, 8) }) is .None
+        drop_lock("/g")
+        assert !(std.sys.Fs.exists("/g/lock.chip") catch { _ => true })
+    }
+}
+
+test "elapsed time is read as ps writes it" {
+    assert elapsed("   00:45\n") == .Some(45) && elapsed("01:05:12") == .Some(3912) && elapsed("3-01:05:12") == .Some(263112)
+    assert elapsed("") is .None && elapsed("what") is .None
+}
+
+/// Asks for a use of the key, and answers with the last digit of the error's code.
+fn refusal(context: Obj, access: Obj, what: i64) -> u64 needs { std.Unsafe, Apple, objc.BlockSys, objc.BlockRuntime } {
+    let cell = Apple.cell(1, 8)
+    let done = Apple.on_reply() { yes, err =>
+        let code: i64 = if err is .Some(e) { 0 - Apple.error_code(e) } else { 0 }
+        let _ = Apple.fill(cell, (if yes { 100 } else { code % 10 + 10 }).to_i32(), 1)
+    }
+    with_text("be tested") { w => Apple.ask_owner(context, access, what, w, done) }
+    objc.block_release(move done)
+    for _i in 0..3000000000u64 { if cell.read() != 0 { break } }
+    cell.read() - 10
+}

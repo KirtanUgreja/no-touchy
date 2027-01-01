@@ -1,0 +1,22 @@
+namespace notouchy
+
+test "the volume is put back to what it was" {
+    assert volume_back("50 false\n") == "set volume output volume 50 without output muted"
+    assert volume_back("75,  , false\n") == "set volume output volume 75 without output muted"
+    assert volume_back("0 true\n") == "set volume output volume 0 with output muted"
+}
+
+test "a screen or headset without a volume is left alone" {
+    assert volume_back("missing value missing value") == "" && volume_back("") == "" && volume_back("999 false") == ""
+}
+
+test "the Mac says the warning itself when there is no recording" {
+    provide { std.Unsafe, Apple } {
+        let l = Line.find(true)
+        assert l.recording is .None
+        Apple.set_speech_volume(l.speaker, 0.0)
+        l.say()
+        assert Apple.is_speaking(l.speaker)
+        l.hush()
+    }
+}

@@ -1,0 +1,116 @@
+/// What the owner chose: the mode, and what each thing noticed sets off. Calls nothing of Apple's.
+namespace notouchy
+
+/// What can set No Touchy off, in the order the window lists them.
+pub const MOVED: u64 = 0
+pub const LID: u64 = 1
+pub const TYPED: u64 = 2
+pub const PASSWORD: u64 = 3
+pub const CHARGER: u64 = 4
+pub const USB: u64 = 5
+pub const CAUSES: u64 = 6
+
+/// How loud to get: not at all, the spoken warning, or the warning and then the alarm.
+pub const SILENT_SOUND: u64 = 0
+pub const WARNING_SOUND: u64 = 1
+pub const ALARM_SOUND: u64 = 2
+
+@derive(Copy, std.Eq)
+pub struct Rule { pub photo: bool = true, pub sound: u64 = 2 }
+
+@derive(Copy, std.Eq)
+pub struct Rules { pub all: [Rule; 6] = [Rule {}, Rule {}, Rule {}, Rule {}, Rule {}, Rule {}] }
+
+pub fn quiet_rules() -> Rules {
+    let q = Rule { photo: true, sound: 0 }
+    Rules { all: [q, q, q, q, q, q] }
+}
+
+@derive(Copy, std.Eq)
+pub enum Mode { Cafe, Library, Home }
+
+pub const MOST_DAYS: u64 = 30
+
+@derive(Copy, std.Eq)
+pub struct Settings {
+    pub mode: Mode = .Cafe
+    pub cafe: Rules = Rules {}
+    pub library: Rules = quiet_rules()
+    /// The voice and the alarm, for every mode at once.
+    pub voice: bool = true
+    pub alarm: bool = true
+    /// Photos and logs are deleted after this many days.
+    pub days: u64 = 30
+    /// Copies of photos go to iCloud Drive, and by email.
+    pub icloud: bool = false
+    pub email: bool = false
+    /// Look for a newer No Touchy once a day.
+    pub updates: bool = true
+}
+
+/// The rules of the mode that is on. Home has none of its own, and shows the café's.
+pub fn Settings.rules(s: Settings) -> Rules { if s.mode == .Library { s.library } else { s.cafe } }
+
+pub fn Settings.set_rule(mut s: Settings, cause: u64, r: Rule) {
+    if cause >= CAUSES { return }
+    if s.mode == .Library { s.library.all[cause] = r } else { s.cafe.all[cause] = r }
+}
+
+/// The rules as they work out once the voice or the alarm is off everywhere.
+pub fn Settings.in_force(s: Settings) -> Rules {
+    let out = s.rules()
+    for i in 0..CAUSES {
+        let want = out.all[i].sound
+        if want == ALARM_SOUND && !s.alarm { want = WARNING_SOUND }
+        if want == WARNING_SOUND && !s.voice { want = SILENT_SOUND }
+        out.all[i].sound = want
+    }
+    out
+}
+
+fn mode_word(m: Mode) -> str { match m { .Cafe => "cafe", .Library => "library", .Home => "home" } }
+
+fn rules_text(r: Rules) -> str {
+    let out = ""
+    for i in 0..CAUSES { out.push("${if i > 0 { " " } else { "" }}${if r.all[i].photo { "p" } else { "-" }}${r.all[i].sound}") }
+    out
+}
+
+fn read_rules(text: str, otherwise: Rules) -> Rules {
+    let parts = text.split(" ")
+    if parts.len() != CAUSES { return otherwise }
+    let out = otherwise
+    for i in 0..CAUSES {
+        let p = parts[i].clone()
+        if p.len() != 2 || p.byte(1) < '0' || p.byte(1) > '2' { return otherwise }
+        out.all[i] = Rule { photo: p.byte(0) == 'p', sound: (p.byte(1) - '0').to_u64() }
+    }
+    out
+}
+
+pub fn Settings.text(s: Settings) -> str {
+    "mode=${mode_word(s.mode)}\nvoice=${s.voice}\nalarm=${s.alarm}\ndays=${s.days}\nicloud=${s.icloud}\nemail=${s.email}\nupdates=${s.updates}\ncafe=${rules_text(s.cafe)}\nlibrary=${rules_text(s.library)}\nend\n"
+}
+
+/// Reads what `text` wrote. `None` if the file is missing its end. Anything else unreadable keeps its usual value.
+pub fn read_settings(text: str) -> Option<Settings> {
+    if !text.ends_with("\nend\n") { return .None }
+    let s = Settings {}
+    for l in text.lines() {
+        let at = l.find("=") catch { _ => continue }
+        let v = l[at + 1..l.len()]
+        match l[0..at] {
+            "mode" => s.mode = match v { "library" => .Library, "home" => .Home, _ => .Cafe }
+            "voice" => s.voice = v != "false"
+            "alarm" => s.alarm = v != "false"
+            "days" => s.days = std.num.clamp(std.num.parse_u64(v) catch { _ => MOST_DAYS }, 1, MOST_DAYS)
+            "icloud" => s.icloud = v == "true"
+            "email" => s.email = v == "true"
+            "updates" => s.updates = v != "false"
+            "cafe" => s.cafe = read_rules(v, s.cafe)
+            "library" => s.library = read_rules(v, s.library)
+            _ => {}
+        }
+    }
+    .Some(s)
+}

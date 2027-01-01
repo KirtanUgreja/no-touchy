@@ -1,0 +1,261 @@
+namespace notouchy
+
+/// Locked at 0, and watching since 5.
+fn armed() -> Alarm {
+    let a = Alarm {}
+    let _ = a.step(0.0, .Locked)
+    let _ = a.step(5.0, .Tick)
+    a
+}
+
+/// Lets the time run, a quarter of a second at a time, as the app does.
+fn tick(mut a: Alarm, from: f64, to: f64) -> Vec<Do> {
+    let out: Vec<Do> = []
+    let now = from
+    while now < to {
+        now += 0.25
+        for d in a.step(now, .Tick) { out.push(d) }
+    }
+    out
+}
+
+fn has(all: Vec<Do>, want: Do) -> bool { all.contains(want) }
+
+test "nothing happens while the Mac is unlocked" {
+    let a = Alarm {}
+    for e in [Event.Carried, .LidClosed, .Typed, .WrongPassword, .Unplugged, .Tick] { assert a.step(1.0, e).is_empty() }
+    assert a.phase == .Off
+}
+
+test "walking away from a Mac just locked does not set it off" {
+    let a = Alarm {}
+    let _ = a.step(0.0, .Locked)
+    assert a.step(2.0, .Carried).is_empty() && a.phase == .Arming
+    let _ = a.step(5.0, .Tick)
+    assert a.phase == .Armed
+}
+
+test "the owner picks it up and unlocks: no sound, and the photo is thrown away" {
+    let a = armed()
+    assert a.step(60.0, .Carried) == [Do.Photo]
+    assert a.step(64.0, .Tick).is_empty()
+    assert a.step(64.5, .Unlocked) == [Do.Forget]
+    assert a.phase == .Off
+}
+
+test "a thief picks it up: photo, then the alarm five seconds later" {
+    let a = armed()
+    let _ = a.step(60.0, .Carried)
+    assert a.step(65.0, .Tick) == [Do.Sound, .Photo, .Place, .Send]
+    assert a.phase == .Alarm
+}
+
+test "an owner who opens the lid or types has twenty seconds" {
+    for e in [Event.LidOpened, .Typed, .LidClosing] {
+        let a = armed()
+        let _ = a.step(60.0, e)
+        assert tick(mut a, 60.0, 79.5).is_empty()
+        assert has(tick(mut a, 79.5, 80.0), .Sound)
+    }
+}
+
+test "moving it while typing leaves only the short time, and typing never adds any" {
+    let a = armed()
+    let _ = a.step(60.0, .Typed)
+    let _ = a.step(61.0, .Carried)
+    let _ = a.step(62.0, .Typed)
+    assert has(a.step(66.0, .Tick), .Sound)
+}
+
+test "a wrong password is photographed at once, and that photo is kept" {
+    let a = armed()
+    assert a.step(60.0, .WrongPassword) == [Do.KeepPhoto]
+    assert a.step(63.0, .WrongPassword) == [Do.KeepPhoto]
+    assert a.step(66.0, .Unlocked) == [Do.Forget]
+}
+
+test "the third wrong password sounds the alarm" {
+    let a = armed()
+    let _ = a.step(60.0, .WrongPassword)
+    let _ = a.step(62.0, .WrongPassword)
+    assert a.step(64.0, .WrongPassword) == [Do.KeepPhoto, .Sound, .Place, .Send]
+}
+
+test "wrong passwords count even in the first five seconds" {
+    let a = Alarm {}
+    let _ = a.step(0.0, .Locked)
+    assert a.step(1.0, .WrongPassword) == [Do.KeepPhoto]
+    assert a.phase == .Checking
+}
+
+test "wrong passwords give a thief who moved it no more time" {
+    let a = armed()
+    let _ = a.step(60.0, .Carried)
+    let _ = a.step(64.0, .WrongPassword)
+    assert has(a.step(65.0, .Tick), .Sound)
+}
+
+test "unlocking forgets earlier wrong passwords" {
+    let a = armed()
+    let _ = a.step(60.0, .WrongPassword)
+    let _ = a.step(61.0, .WrongPassword)
+    let _ = a.step(62.0, .Unlocked)
+    let _ = a.step(100.0, .Locked)
+    assert a.step(110.0, .WrongPassword) == [Do.KeepPhoto]
+}
+
+test "after ten loud minutes it goes quiet and reports every five" {
+    let a = armed()
+    let _ = a.step(60.0, .Carried)
+    let _ = a.step(65.0, .Tick)
+    let _ = a.step(664.0, .Tick)
+    assert a.step(665.0, .Tick) == [Do.Hush, .Photo, .Place, .Send]
+    assert a.phase == .Stolen
+    assert a.step(964.0, .Tick).is_empty()
+    assert a.step(965.0, .Tick) == [Do.Photo, .Place, .Send]
+}
+
+test "opening the lid the next morning gives time to unlock" {
+    let a = armed()
+    let _ = tick(mut a, 5.0, 60.0)
+    let _ = a.step(60.0, .LidClosed)
+    assert !has(a.step(40000.0, .Tick), .Sound)
+    assert !has(a.step(40000.2, .LidOpened), .Sound)
+    assert !has(tick(mut a, 40000.2, 40019.0), .Sound)
+    assert has(tick(mut a, 40019.0, 40021.0), .Sound)
+}
+
+test "an alarm that slept goes on reporting, once per wait" {
+    let a = armed()
+    let _ = tick(mut a, 5.0, 60.0)
+    let _ = a.step(60.0, .Carried)
+    assert has(tick(mut a, 60.0, 66.0), .Sound)
+    assert a.step(9000.0, .Tick) == [Do.Hush, .Photo, .Place, .Send]
+    assert a.step(9000.3, .Tick).is_empty()
+}
+
+test "unlocking always ends the noise" {
+    for late in [65.0f64, 700.0] {
+        let a = armed()
+        let _ = a.step(60.0, .Carried)
+        let _ = a.step(65.0, .Tick)
+        let _ = a.step(late, .Tick)
+        assert has(a.step(late + 1.0, .Unlocked), .Hush)
+        assert a.phase == .Off && a.step(late + 2.0, .Tick).is_empty()
+    }
+}
+
+test "shaking it on and on does not take photos without end" {
+    let a = armed()
+    let n: u64 = 0
+    for i in 0..400u64 { for d in a.step(60.0 + i.to_f64() * 0.25, .Carried) { if d == .Photo { n += 1 } } }
+    assert n <= 26
+}
+
+test "the second try of 1 January: nudging the lid while typing a password is no alarm" {
+    let a = armed()
+    let _ = tick(mut a, 5.0, 18.0)
+    assert a.step(18.0, .WrongPassword) == [Do.KeepPhoto]
+    let _ = a.step(21.0, .LidClosing)
+    let _ = a.step(24.0, .Typed)
+    let _ = a.step(26.0, .WrongPassword)
+    assert !has(tick(mut a, 26.0, 29.0), .Sound) && a.phase == .Checking
+}
+
+test "the third try of 1 January: opening the lid moves the Mac, and still leaves twenty seconds" {
+    let a = armed()
+    let _ = tick(mut a, 5.0, 25.0)
+    let _ = a.step(25.0, .Typed)
+    let _ = a.step(25.1, .LidOpened)
+    let _ = a.step(28.0, .Carried)
+    assert !has(tick(mut a, 28.0, 44.5), .Sound)
+    assert has(tick(mut a, 44.5, 45.5), .Sound)
+}
+
+test "opening the lid after picking it up gives a thief no more time" {
+    let a = armed()
+    let _ = a.step(60.0, .Carried)
+    let _ = a.step(61.0, .LidOpened)
+    let _ = a.step(62.0, .Carried)
+    assert has(tick(mut a, 62.0, 65.0), .Sound)
+}
+
+test "shutting the lid for good leaves the short time" {
+    let a = armed()
+    let _ = a.step(60.0, .LidClosing)
+    let _ = a.step(61.0, .LidClosed)
+    assert has(tick(mut a, 61.0, 66.0), .Sound)
+}
+
+test "the alarm goes on taking photos, but not many" {
+    let a = armed()
+    let _ = a.step(60.0, .Carried)
+    let n: u64 = 0
+    for d in tick(mut a, 60.0, 660.0) { if d == .Photo { n += 1 } }
+    assert n >= 18 && n <= 21
+}
+
+/// Watching, with one rule changed.
+fn armed_with(c: u64, r: Rule) -> Alarm {
+    let a = armed()
+    a.rules.all[c] = r
+    a
+}
+
+test "what is switched off does nothing at all" {
+    let a = armed_with(TYPED, Rule { photo: false, sound: 0 })
+    assert a.step(60.0, .Typed).is_empty() && a.phase == .Armed
+    let p = armed_with(PASSWORD, Rule { photo: false, sound: 0 })
+    for i in 0..4u64 { assert p.step(60.0 + i.to_f64(), .WrongPassword).is_empty() }
+    assert p.phase == .Armed
+}
+
+test "sound without a photo takes none, not even during the alarm" {
+    let a = armed_with(MOVED, Rule { photo: false, sound: 2 })
+    assert a.step(60.0, .Carried).is_empty() && a.phase == .Checking
+    assert a.step(65.0, .Tick) == [Do.Sound, .Place, .Send]
+    assert !has(tick(mut a, 65.0, 1000.0), .Photo)
+}
+
+test "a silent mode keeps the photos and goes on watching" {
+    let a = armed()
+    a.rules = quiet_rules()
+    assert a.step(60.0, .Carried) == [Do.Photo]
+    assert a.step(65.0, .Tick) == [Do.Keep, .Send]
+    assert a.phase == .Armed
+    for i in 0..5u64 { assert a.step(70.0 + i.to_f64(), .WrongPassword) == [Do.KeepPhoto] }
+    assert !has(tick(mut a, 75.0, 2000.0), .Sound)
+}
+
+test "something louder brings its own time to unlock" {
+    let a = armed_with(MOVED, Rule { photo: true, sound: 0 })
+    let _ = a.step(60.0, .Carried)
+    let _ = a.step(61.0, .Typed)
+    assert tick(mut a, 61.0, 80.5).is_empty()
+    assert has(tick(mut a, 80.5, 81.0), .Sound)
+}
+
+test "something quieter takes no time away" {
+    let a = armed_with(MOVED, Rule { photo: true, sound: 0 })
+    let _ = a.step(60.0, .Typed)
+    let _ = a.step(61.0, .Carried)
+    assert !has(tick(mut a, 61.0, 79.5), .Sound)
+    assert has(tick(mut a, 79.5, 80.0), .Sound)
+}
+
+test "the alarm gets louder when something louder happens" {
+    let a = armed_with(MOVED, Rule { photo: true, sound: 1 })
+    let _ = a.step(60.0, .Carried)
+    let _ = a.step(65.0, .Tick)
+    assert a.loud == 1 && a.phase == .Alarm
+    assert has(a.step(70.0, .Unplugged), .Sound)
+    assert a.loud == 2
+    assert !has(a.step(75.0, .Unplugged), .Sound)
+}
+
+test "the rules outlive an unlock" {
+    let a = armed()
+    a.rules = quiet_rules()
+    let _ = a.step(60.0, .Unlocked)
+    assert a.rules == quiet_rules()
+}

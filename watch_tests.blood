@@ -1,0 +1,105 @@
+namespace notouchy
+
+/// A quarter of a second tilted by `tilt` degrees and shaken by `shake`.
+fn lying(tilt: f64, shake: f64) -> Reading {
+    let a = tilt / 57.29577951308232
+    Reading { n: 25, x: 25.0 * std.f64.sin(a), y: 0.0, z: -25.0 * std.f64.cos(a), low: 1.0 - shake / 2.0, high: 1.0 + shake / 2.0 }
+}
+
+fn silent() -> Reading { Reading { n: 0, x: 0.0, y: 0.0, z: 0.0, low: 0.0, high: 0.0 } }
+
+fn watch() -> Watch { Watch.start(lying(0.0, 0.01)) ?? Watch { rest: lying(0.0, 0.01) } }
+
+/// Feels the same thing `times` over, and counts how often it answered `want`.
+fn count(mut w: Watch, r: Reading, times: u64, want: Feel) -> u64 {
+    let n: u64 = 0
+    for _ in 0..times { if w.feel(r) == want { n += 1 } }
+    n
+}
+
+test "tilt is measured in degrees" {
+    let t = tilt(lying(0.0, 0.0), lying(12.0, 0.0))
+    assert t > 11.99 && t < 12.01
+    assert tilt(lying(5.0, 0.0), lying(5.0, 0.0)) < 0.01
+}
+
+test "a Mac left alone is still" {
+    let w = watch()
+    assert count(mut w, lying(0.4, 0.02), 4000, .Still) == 4000
+}
+
+test "a hard, short bump is only a bump" {
+    let w = watch()
+    assert count(mut w, lying(5.0, 1.7), 4, .Carried) == 0
+    assert count(mut w, lying(0.0, 0.01), 8, .Bumped) == 1
+}
+
+test "bumps with pauses never add up to a pick-up" {
+    let w = watch()
+    for _ in 0..50u64 {
+        assert count(mut w, lying(4.0, 0.6), 5, .Carried) == 0
+        assert count(mut w, lying(0.0, 0.01), 4, .Carried) == 0
+    }
+}
+
+test "tilting is a pick-up at once, and is said once" {
+    let w = watch()
+    assert w.feel(lying(8.0, 0.05)) == .Carried
+    assert count(mut w, lying(20.0, 0.3), 40, .Carried) == 0
+    // Put down, it can be picked up again.
+    assert count(mut w, lying(0.0, 0.01), 8, .Bumped) == 0
+    assert w.feel(lying(9.0, 0.1)) == .Carried
+}
+
+test "lifted perfectly level, it is caught by moving for over two seconds" {
+    let w = watch()
+    assert count(mut w, lying(1.0, 0.2), 8, .Carried) == 0
+    assert w.feel(lying(1.0, 0.2)) == .Carried
+}
+
+test "a sensor that goes silent is noticed once, and again after it came back" {
+    let w = watch()
+    assert count(mut w, silent(), 20, .Blind) == 1
+    let _ = w.feel(lying(0.0, 0.0))
+    assert count(mut w, silent(), 20, .Blind) == 1
+    assert Watch.start(silent()) is .None
+}
+
+test "the recorded test: the bumps pass, and the walk is caught" {
+    let w = watch()
+    let rows = recorded()
+    let first: Option<f64> = .None
+    let bumps: u64 = 0
+    let before = rows[0].0
+    for row in rows {
+        // The still quarters between two lines were not written down.
+        let still = ((row.0 - before) * 4.0 + 0.5).to_u64()
+        if still > 1 { bumps += count(mut w, lying(0.0, 0.01), still - 1, .Bumped) }
+        before = row.0
+        if w.feel(lying(row.1, row.2)) == .Carried && first is .None { first = .Some(row.0) }
+    }
+    assert bumps >= 2
+    // "Pick me up" was said at 22.9 seconds. The old rule cried out at 22.0, during the shaking.
+    assert (first ?? 0.0) > 22.9 && (first ?? 99.0) < 28.0
+}
+
+test "a closing lid is noticed while the camera still sees" {
+    let l = Lid {}
+    let at: Vec<u32> = []
+    for a in [110u32, 110, 109, 110, 107, 104, 96, 80, 60, 30, 5, 0] { if l.closing(a) { at.push(a) } }
+    assert at.len() == 1 && at[0] == 104
+}
+
+test "a lid that trembles, opens or is already low is not closing" {
+    let l = Lid {}
+    for a in [78u32, 79, 77, 78, 76, 78, 90, 110, 130] { assert !l.closing(a) }
+    let low = Lid {}
+    for a in [27u32, 20, 10, 0] { assert !low.closing(a) }
+}
+
+test "each closing is noticed" {
+    let l = Lid {}
+    let n: u64 = 0
+    for _ in 0..3u64 { for a in [100u32, 90, 40, 0, 50, 100] { if l.closing(a) { n += 1 } } }
+    assert n == 3
+}

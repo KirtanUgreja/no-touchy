@@ -1,0 +1,179 @@
+/// A newer version of No Touchy: looking for it on GitHub, and putting it in this one's place.
+///
+/// `notouchy look` asks for the newest version's number and `notouchy update` brings it, each a process of its own.
+/// What they found is one line in `news.txt`, which the window and the menu read. Nothing that arrives is
+/// used before its signature is checked.
+namespace notouchy
+
+pub const VERSION: str = "0.3.0"
+
+const RELEASES: str = "https://github.com/KirtanUgreja/no-touchy/releases/latest"
+/// Only this project's certificate makes an app that is taken for this one. install.sh asks for the same.
+const OURS: str = "=identifier \"io.github.kirtanugreja.notouchy\" and certificate leaf = H\"9e5e5278e3bb525d8df7adde44db96e3adb0c33b\""
+
+@derive(Copy, std.Eq)
+pub enum Word { Unasked, Current, Newer, Unheard, Fetching, Placed, Unfetched, Refused, Stuck, OldMac }
+
+/// What is known, and the version it is about.
+@derive(std.Eq)
+pub struct News { pub word: Word = .Unasked, pub version: str = "" }
+
+fn word_name(w: Word) -> str {
+    match w {
+        .Unasked => "unasked", .Current => "current", .Newer => "newer", .Unheard => "unheard", .Fetching => "fetching"
+        .Placed => "placed", .Unfetched => "unfetched", .Refused => "refused", .Stuck => "stuck", .OldMac => "oldmac"
+    }
+}
+
+/// Three numbers, such as 0.10.2, and nothing else.
+pub fn numbers(v: str) -> Option<(u64, u64, u64)> {
+    let p = v.split(".")
+    if p.len() != 3 { return .None }
+    let out: Vec<u64> = []
+    for one in p {
+        if one.is_empty() || one.len() > 4 { return .None }
+        for i in 0..one.len() { if one.byte(i) < '0' || one.byte(i) > '9' { return .None } }
+        out.push(std.num.parse_u64(one) catch { _ => return .None })
+    }
+    .Some((out[0], out[1], out[2]))
+}
+
+pub fn is_newer(a: str, b: str) -> bool {
+    let .Some(x) = numbers(a) else { return false }
+    let .Some(y) = numbers(b) else { return false }
+    if x.0 != y.0 { return x.0 > y.0 }
+    if x.1 != y.1 { return x.1 > y.1 }
+    x.2 > y.2
+}
+
+/// The number in `.../releases/tag/v1.2.3`, which is where GitHub sends whoever asks for the latest release.
+pub fn tag_in(address: str) -> Option<str> {
+    let mark = "/releases/tag/v"
+    let at = address.find(mark) catch { _ => return .None }
+    let rest = "${address[at + mark.len()..address.len()]}"
+    let v = rest.trim()
+    if numbers(v) is .None { return .None }
+    .Some(v)
+}
+
+/// Reads the line. News about a version that is no newer than this one is over.
+pub fn read_news(line: str) -> News {
+    let p = line.trim().split(" ")
+    let version = if p.len() == 2 { p[1].clone() } else { "" }
+    for w in [Word.Newer, .Fetching, .Placed, .Unfetched, .Refused, .Stuck, .OldMac] {
+        if word_name(w) == p[0] { return if is_newer(version, VERSION) { News { word: w, version } } else { News { word: .Current } } }
+    }
+    match p[0] { "current" => News { word: .Current }, "unheard" => News { word: .Unheard }, _ => News {} }
+}
+
+pub fn news(dir: str) -> News needs { std.sys.Fs } { read_news(std.sys.Fs.read_text("${dir}/news.txt") catch { _ => "" }) }
+
+pub fn tell(dir: str, word: Word, version: str = "") needs { std.sys.Fs } {
+    std.sys.Fs.write_atomic("${dir}/news.txt", std.bytes.of_str("${word_name(word)} ${version}".trim()).view_of()) catch { _ => {} }
+}
+
+pub fn News.on_its_way(n: News) -> bool { n.word == .Fetching || n.word == .Placed }
+/// There is something to press Update for.
+pub fn News.offers(n: News) -> bool { !n.version.is_empty() && !n.on_its_way() }
+
+/// What the offer says: a line, and a quieter one under it.
+pub fn News.words(n: News) -> (str, str) {
+    match n.word {
+        .Fetching => ("Updating to No Touchy ${n.version}…", "It reopens by itself in a moment.")
+        .Placed => ("No Touchy ${n.version} is installed", "It opens in a moment. If it does not, quit No Touchy and open it again.")
+        .Unfetched => ("The update did not arrive", "Check your connection, then try again.")
+        .Refused => ("No Touchy refused the update", "What arrived is not a newer No Touchy signed by this project. Nothing was changed.")
+        .Stuck => ("No Touchy could not replace itself", "Check that it is in Applications, or download it again. Nothing was changed.")
+        .OldMac => ("No Touchy ${n.version} needs a newer macOS", "Update macOS first. Nothing was changed.")
+        _ => ("No Touchy ${n.version} is ready", "You have ${VERSION}. Your settings and photos stay as they are.")
+    }
+}
+
+/// Where this version stands, for Settings.
+pub fn News.standing(n: News) -> str {
+    match n.word {
+        .Unasked => "Not checked yet."
+        .Current => "This is the newest version."
+        .Unheard => "GitHub gave no answer. No Touchy tries again by itself."
+        .Newer => "No Touchy ${n.version} is ready."
+        _ => n.words().0
+    }
+}
+
+/// What a program says, or `None` if it failed to.
+fn answer_of(argv: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    let out = std.sys.Process.run(cmd) catch { _ => return .None }
+    .Some(out.stdout.trim())
+}
+
+/// Asks GitHub for the newest version's number: `notouchy look`. The number is in the address it points to, so no page is loaded.
+pub fn look_for_news(dir: str) needs { std.sys.Fs, std.sys.Process } {
+    let was = news(dir)
+    if was.on_its_way() { return }
+    let to = answer_of(["/usr/bin/curl", "-q", "-sS", "-o", "/dev/null", "-A", "NoTouchy", "--max-time", "30", "-w", "%{redirect_url}", RELEASES]) ?? ""
+    match tag_in(to) {
+        .Some(v) => if is_newer(v, VERSION) { tell(dir, .Newer, v) } else { tell(dir, .Current) }
+        // An offer that stands is not taken back because the Mac is offline.
+        .None => if was.version.is_empty() { tell(dir, .Unheard) }
+    }
+}
+
+/// What is wrong with the app at `app`, or `Placed` if it may take this one's place.
+pub fn judge(app: str, rule: str) -> Word needs { std.sys.Process } {
+    if answer_of(["/usr/bin/codesign", "--verify", "--strict", "--deep", "-R", rule.clone(), app.clone()]) is .None { return .Refused }
+    let about = "${app}/Contents/Info.plist"
+    let version = answer_of(["/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", about.clone()]) ?? ""
+    if !is_newer(version, VERSION) { return .Refused }
+    let least = answer_of(["/usr/bin/plutil", "-extract", "LSMinimumSystemVersion", "raw", "-o", "-", about]) ?? ""
+    let here = answer_of(["/usr/bin/sw_vers", "-productVersion"]) ?? ""
+    if is_newer(three(least), three(here)) { return .OldMac }
+    .Placed
+}
+
+/// A macOS version with all three of its numbers.
+pub fn three(v: str) -> str {
+    let out = v.clone()
+    while out.split(".").len() < 3 { out.push(".0") }
+    out
+}
+
+/// The app this program is in.
+pub fn my_app() -> Option<str> needs { std.sys.Process } {
+    let me = std.sys.Process.self_path() catch { _ => return .None }
+    let inside = "/Contents/MacOS/notouchy"
+    if !me.ends_with(".app${inside}") { return .None }
+    .Some("${me[0..me.len() - inside.len()]}")
+}
+
+/// Brings the newest version and puts it in this one's place: `notouchy update`. The two change places in one step,
+/// so there is a whole app whatever happens.
+pub fn fetch_update(dir: str) needs { Apple, std.sys.Fs, std.sys.Process } {
+    let n = news(dir)
+    if n.version.is_empty() || n.word == .Placed { return }
+    tell(dir, .Fetching, n.version)
+    let .Some(app) = my_app() else { tell(dir, .Stuck, n.version); return }
+    let parent = std.path.parent(app) catch { _ => "/" }
+    let .Some(room) = answer_of(["/usr/bin/mktemp", "-d", "${parent}/.NoTouchy-update.XXXXXX"]) else { tell(dir, .Stuck, n.version); return }
+    let how = bring(room, app)
+    std.sys.Fs.remove_tree(room) catch { _ => {} }
+    tell(dir, how, n.version)
+}
+
+fn bring(room: str, app: str) -> Word needs { Apple, std.sys.Process } {
+    if answer_of(["/usr/bin/curl", "-q", "-fsSL", "-A", "NoTouchy", "--max-time", "300", "-o", "${room}/NoTouchy.zip", "${RELEASES}/download/NoTouchy.zip"]) is .None { return .Unfetched }
+    if answer_of(["/usr/bin/ditto", "-x", "-k", "${room}/NoTouchy.zip", "${room}/new"]) is .None { return .Refused }
+    let new = "${room}/new/No Touchy.app"
+    let how = judge(new, OURS)
+    if how != .Placed { return how }
+    if swap(new, app) { .Placed } else { .Stuck }
+}
+
+pub fn swap(a: str, b: str) -> bool needs { Apple } {
+    provide { std.mem.Arena } {
+        let x = std.ffi.CStr.from_str(a) catch { _ => return false }
+        let y = std.ffi.CStr.from_str(b) catch { _ => return false }
+        Apple.change_places(x, y, 2) == 0
+    }
+}

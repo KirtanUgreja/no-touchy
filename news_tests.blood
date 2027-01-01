@@ -1,0 +1,44 @@
+namespace notouchy
+
+test "versions are compared as numbers" {
+    assert is_newer("0.10.0", "0.9.9") && is_newer("1.0.0", "0.99.99") && !is_newer("0.2.0", "0.2.0") && !is_newer("0.1.9", "0.2.0")
+    assert !is_newer("1.0", "0.1.0") && !is_newer("1.0.0-beta", "0.1.0") && !is_newer("", "0.1.0") && !is_newer("99999.0.0", "0.1.0")
+    assert three("15") == "15.0.0" && three("27.0") == "27.0.0" && three("15.1.2") == "15.1.2"
+}
+
+test "the version is read from where GitHub points, and from nowhere else" {
+    assert tag_in("https://github.com/KirtanUgreja/no-touchy/releases/tag/v1.2.3") == .Some("1.2.3")
+    assert tag_in("https://github.com/KirtanUgreja/no-touchy/releases") is .None
+    assert tag_in("https://github.com/KirtanUgreja/no-touchy/releases/tag/v1.2.3; rm") is .None && tag_in("") is .None
+}
+
+test "news about an older version, or this one, is over" {
+    assert read_news("newer 99.0.0") == News { word: .Newer, version: "99.0.0" }
+    assert read_news("placed ${VERSION}") == News { word: .Current }
+    assert read_news("newer 0.0.1").word == .Current && read_news("newer").word == .Current && read_news("rubbish").word == .Unasked
+    assert read_news("refused 99.0.0").offers() && !read_news("fetching 99.0.0").offers()
+}
+
+test "an offer that was put off stays away until the next version" {
+    let s = State { dir: "", news: News { word: .Newer, version: "99.0.0" } }
+    assert s.offers()
+    s.passed = "99.0.0"
+    assert !s.offers()
+    s.news.version = "99.0.1"
+    assert s.offers()
+}
+
+/// Set NOTOUCHY_JUDGE to a folder with good.app, other.app and broken.app to try the signature check, and the swap, for real.
+test "only a newer app signed by this project is let in" {
+    provide { Apple, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let .Some(at) = std.sys.Env.var("NOTOUCHY_JUDGE") else { return }
+        assert judge("$at/good.app", OURS) == .Placed
+        assert judge("$at/other.app", OURS) == .Refused
+        assert judge("$at/broken.app", OURS) == .Refused
+        assert judge("$at/old.app", OURS) == .Refused
+        assert judge("$at/future.app", OURS) == .OldMac
+        assert judge("$at/none.app", OURS) == .Refused
+        assert swap("$at/good.app", "$at/old.app")
+        assert judge("$at/old.app", OURS) == .Placed && judge("$at/good.app", OURS) == .Refused
+    }
+}

@@ -1,0 +1,346 @@
+/// What the window shows: the history, one photo large, and the settings.
+namespace notouchy
+
+pub const WIN_W: f32 = 760.0
+pub const WIN_H: f32 = 680.0
+const COLUMN_W: f32 = 696.0
+const INNER_W: f32 = COLUMN_W - 32.0
+/// Four to a line.
+const THUMB_W: f32 = 160.0
+const THUMB_H: f32 = 90.0
+const THUMB_GAP: f32 = 8.0
+const BAR_H: f32 = 52.0
+
+pub fn mode_name(m: Mode) -> str { match m { .Cafe => "Café", .Library => "Library", .Home => "Home" } }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let l = look(s.dark)
+    let back = v.style(ui.Style { bg: .Some(l.back) })
+    v.col("root", ui.Box { h: .Fill, style: back }) { mut v =>
+        top_bar(mut v, l, s)
+        notice(mut v, l, s)
+        if !s.open.is_empty() { photo_page(mut v, l, s) } else {
+            v.scroll(if s.page == .History { "history" } else { "settings" }, ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.row("center", ui.Box { justify: .Center }) { mut v =>
+                    v.col("column", ui.Box { w: fixed(COLUMN_W), gap: 10.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 26.0 } }) { mut v =>
+                        if s.offers() { offer(mut v, l, s) }
+                        match s.page { .History => history_page(mut v, l, s), .Settings => settings_page(mut v, l, s) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Its height puts the tabs level with the window's three buttons.
+fn top_bar(mut v: ui.View<Msg>, l: Look, s: State) {
+    let quiet = ink(mut v, 12.5, ui.FACE_MEDIUM, l.muted)
+    v.row("bar", ui.Box { h: fixed(BAR_H), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+        v.spacer("lights", fixed(190.0), fixed(1.0))
+        v.space()
+        segments(mut v, l, "tabs", ["History", "Settings"], if s.page == .History { 0 } else { 1 }, 220.0, |i| .Go(if i == 0 { .History } else { .Settings }))
+        v.space()
+        v.row("mode", ui.Box { w: fixed(190.0), align: .Center, justify: .End, gap: 4.0 }) { mut v =>
+            symbol(mut v, "shield", if s.set.mode == .Home { "shield.slash" } else { "shield.fill" }, 12.0, if s.set.mode == .Home { l.muted } else { l.tone })
+            v.text("name", if s.set.mode == .Home { "No Touchy is off" } else { "${mode_name(s.set.mode)} mode" }, quiet)
+        }
+    }
+}
+
+/// The last message, above what scrolls.
+fn notice(mut v: ui.View<Msg>, l: Look, s: State) {
+    if s.note.is_empty() { return }
+    let words = ink(mut v, 12.5, ui.FACE_MEDIUM, l.text)
+    let st = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(l.back, l.accent, if l.dark { 0.28 } else { 0.14 })), radius: 10.0, corners: .Squircle, pad: ui.Insets.xy(14.0, 9.0) })
+    v.row("notice", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+        v.row("strip", ui.Box { w: fixed(COLUMN_W), style: st }) { mut v => v.text("note", s.note, words) }
+    }
+}
+
+/// A newer version, at the top of the page.
+fn offer(mut v: ui.View<Msg>, l: Look, s: State) {
+    let words = s.news.words()
+    card(mut v, l, "offer") { mut v =>
+        row(mut v, l, "row", words.0, words.1) { mut v =>
+            if s.news.on_its_way() { return }
+            button(mut v, l, "later", "Later", false, .UpdateLater)
+            button(mut v, l, "update", if s.news.word == .Newer { "Update" } else { "Try Again" }, true, .UpdateNow)
+        }
+    }
+}
+
+// ---- History ------------------------------------------------------------------------------------
+
+fn history_page(mut v: ui.View<Msg>, l: Look, s: State) {
+    if s.hidden() { locked_page(mut v, l, s); return }
+    v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        history_heading(mut v, l, s)
+        if s.locked { button(mut v, l, "relock", "Lock Now", false, .Relock) }
+    }
+    history_list(mut v, l, s)
+}
+
+/// Shown instead of the history while it is locked.
+fn locked_page(mut v: ui.View<Msg>, l: Look, s: State) {
+    let main = ink(mut v, 15.0, ui.FACE_SEMIBOLD, l.text)
+    let words = ink(mut v, 13.0, ui.FACE_REGULAR, l.muted)
+    heading(mut v, l, "History", "Encrypted on this Mac. No Touchy goes on adding to it while it is locked.")
+    card(mut v, l, "locked") { mut v =>
+        v.col("words", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(0.0, 44.0) }) { mut v =>
+            symbol(mut v, "icon", "lock.fill", 28.0, l.tone)
+            v.text_box("title", "Photos and logs are locked", .Hug, .Hug, main)
+            v.text_box("about", "Open them with Touch ID or your Mac password.", .Hug, .Hug, words)
+            button(mut v, l, "unlock", if s.asked is .Some(_) { "Waiting for you…" } else { "Unlock" }, true, .Unlock)
+        }
+    }
+}
+
+fn history_heading(mut v: ui.View<Msg>, l: Look, s: State) {
+    heading(mut v, l, "History", if s.visits.is_empty() { "Who touched this Mac while it was locked shows up here." } else { "Kept in No Touchy on this Mac, and deleted after ${days_words(s.set.days)}." })
+}
+
+fn history_list(mut v: ui.View<Msg>, l: Look, s: State) {
+    if s.visits.is_empty() {
+        let words = ink(mut v, 13.0, ui.FACE_REGULAR, l.muted)
+        card(mut v, l, "none") { mut v =>
+            v.col("empty", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 44.0) }) { mut v =>
+                symbol(mut v, "icon", "shield", 30.0, l.tone)
+                v.text_box("words", if s.set.mode == .Home { "Nothing yet. No Touchy is off: pick Café or Library in Settings." } else { "Nothing yet. Lock the Mac with Control-Command-Q to start." }, .Hug, .Hug, words)
+            }
+        }
+        return
+    }
+    for i in 0..std.num.min(s.shown, s.visits.len()) { visit_card(mut v, l, s, s.visits[i]) }
+    if s.shown < s.visits.len() {
+        v.row("more", ui.Box { justify: .Center, pad: ui.Insets.xy(0.0, 6.0) }) { mut v => button(mut v, l, "older", "Show Older", false, .Older) }
+    }
+}
+
+pub fn days_words(n: u64) -> str { if n == 1 { "1 day" } else { "$n days" } }
+
+fn visit_card(mut v: ui.View<Msg>, l: Look, s: State, one: Visit) {
+    let main = ink(mut v, 13.5, ui.FACE_SEMIBOLD, l.text)
+    let small = ink(mut v, 12.0, ui.FACE_REGULAR, l.muted)
+    let open = s.log_of == one.stamp
+    card(mut v, l, one.stamp) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 9.0) }) { mut v =>
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("what", one.summary(), main)
+                v.text("when", spoken(one.stamp, s.today, s.yesterday), small)
+            }
+            if one.log is .Some(_) { button(mut v, l, "log", if open { "Hide Log" } else { "Log" }, false, .Log(one.stamp.clone())) }
+            if !one.photos.is_empty() { button(mut v, l, "save", "Download", false, .Save(one.stamp.clone())) }
+            delete_button(mut v, l, "delete", "Delete", s.sure == one.stamp, one.stamp)
+        }
+        let lines = (one.photos.len() + 3) / 4
+        for r in 0..lines {
+            v.row_ix(r, ui.Box { gap: THUMB_GAP, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: THUMB_GAP } }) { mut v =>
+                for k in r * 4..std.num.min(r * 4 + 4, one.photos.len()) { thumb(mut v, l, s, k, one.photos[k]) }
+            }
+        }
+        if open {
+            line(mut v, l, "rule")
+            let told = s.log.lines()
+            v.col("log", ui.Box { gap: 3.0, pad: ui.Insets.xy(0.0, 9.0) }) { mut v =>
+                for i in 0..told.len() { v.row_ix(i, ui.Box {}) { mut v => v.text("line", told[i], small) } }
+            }
+        }
+    }
+}
+
+fn State.picture(s: State, name: str, whole: bool) -> Option<ui.ImageId> {
+    for p in s.pictures { if p.name == name && p.whole == whole { return .Some(p.image) } }
+    .None
+}
+
+fn thumb(mut v: ui.View<Msg>, l: Look, s: State, k: u64, name: str) {
+    let frame = v.style(ui.Style { bg: .Some(l.control), hover_bg: .Some(l.hover), radius: 10.0, corners: .Squircle, clip_children: true })
+    let small = ink(mut v, 11.5, ui.FACE_REGULAR, l.muted)
+    v.col_ix(k, ui.Box { w: fixed(THUMB_W), gap: 4.0 }) { mut v =>
+        v.stack("frame", ui.Box { w: fixed(THUMB_W), h: fixed(THUMB_H), style: frame }) { mut v =>
+            v.on_click(.Open(name.clone()))
+            v.describe_label("Photo: ${why_of(name)}")
+            if s.picture(name, false) is .Some(id) { if !id.is_none() { v.image("photo", ui.Size { w: THUMB_W, h: THUMB_H }, id) } }
+        }
+        v.text("when", "${name[11..13]}:${name[14..16]}:${name[17..19]}  ${why_of(name)}${if too_dark(name) { ", dark" } else { "" }}", small)
+    }
+}
+
+// ---- One photo ----------------------------------------------------------------------------------
+
+fn photo_page(mut v: ui.View<Msg>, l: Look, s: State) {
+    let w = COLUMN_W
+    let h = w * 9.0 / 16.0
+    let frame = v.style(ui.Style { bg: .Some(l.control), radius: 14.0, corners: .Squircle, clip_children: true })
+    let main = ink(mut v, 15.0, ui.FACE_SEMIBOLD, l.text)
+    let small = ink(mut v, 12.0, ui.FACE_REGULAR, l.muted)
+    let why = why_of(s.open)
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.key(.Left, ui.Mods {}, .Step(false))
+    v.key(.Right, ui.Mods {}, .Step(true))
+    v.row("center", ui.Box { justify: .Center }) { mut v =>
+        v.col("photo", ui.Box { w: fixed(w), gap: 12.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 20.0 } }) { mut v =>
+            v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                button(mut v, l, "back", "Back", false, .Back)
+                v.space()
+                if s.beside(false) is .Some(_) { button(mut v, l, "before", "Previous", false, .Step(false)) }
+                if s.beside(true) is .Some(_) { button(mut v, l, "after", "Next", false, .Step(true)) }
+            }
+            v.stack("frame", ui.Box { w: fixed(w), h: fixed(h), style: frame }) { mut v =>
+                if s.picture(s.open, true) is .Some(id) { if !id.is_none() { v.image("whole", ui.Size { w, h }, id) } }
+                v.describe_image("Photo: $why")
+            }
+            v.row("foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("why", capital(why), main)
+                    v.text("when", spoken(s.open, s.today, s.yesterday), small)
+                }
+                delete_button(mut v, l, "delete", "Delete", s.sure == s.open, s.open)
+                button(mut v, l, "save", "Download", true, .Save(s.open.clone()))
+            }
+        }
+    }
+}
+
+// ---- Settings -----------------------------------------------------------------------------------
+
+const MODE_ICONS: [str; 3] = ["cup.and.saucer.fill", "books.vertical.fill", "house.fill"]
+const MODE_WORDS: [str; 3] = ["Photos and alarm", "Photos, no sound", "No Touchy is off"]
+const CAUSE_NAMES: [str; 6] = ["Picked up", "Lid", "Typing", "Wrong password", "Charger", "USB"]
+const CAUSE_WORDS: [str; 6] = ["Tilted or carried away", "Closed or opened", "Any key is pressed", "Sounds after 3 tries, or 20 seconds", "Unplugged", "Something is plugged in"]
+const FIELD_W: f32 = 250.0
+const SOUND_W: f32 = 234.0
+const PHOTO_W: f32 = 62.0
+
+fn modes(mut v: ui.View<Msg>, l: Look, s: State) {
+    let w = (COLUMN_W - 20.0) / 3.0
+    let main = ink(mut v, 13.5, ui.FACE_SEMIBOLD, l.text)
+    let small = ink(mut v, 12.0, ui.FACE_REGULAR, l.muted)
+    v.row("modes", ui.Box { gap: 10.0 }) { mut v =>
+        for i in 0..3u64 {
+            let m: Mode = match i { 0 => .Cafe, 1 => .Library, _ => .Home }
+            let on = s.set.mode == m
+            let lit = ui.Color.mix_srgb(l.card, l.accent, if l.dark { 0.24 } else { 0.1 })
+            let st = v.style(ui.Style {
+                bg: .Some(if on { lit } else { l.card }), hover_bg: .Some(if on { lit } else { l.control }), radius: 14.0, corners: .Squircle
+                border_w: if on { 1.5 } else { 1.0 }, border: .Some(if on { l.tone } else { l.rim }), pad: ui.Insets.xy(14.0, 12.0)
+            })
+            v.row_ix(i, ui.Box { w: fixed(w), align: .Center, gap: 10.0, style: st }) { mut v =>
+                v.on_click(.SetMode(m))
+                v.describe_label("${mode_name(m)}: ${MODE_WORDS[i]}")
+                v.describe_radio(on)
+                symbol(mut v, "icon", MODE_ICONS[i], 17.0, if on { l.tone } else { l.muted })
+                v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+                    v.text("name", mode_name(m), main)
+                    v.text("about", MODE_WORDS[i], small)
+                }
+            }
+        }
+    }
+}
+
+fn settings_page(mut v: ui.View<Msg>, l: Look, s: State) {
+    heading(mut v, l, "When this Mac is locked", "Pick a mode here or from the shield in the menu bar.")
+    modes(mut v, l, s)
+    if s.set.mode != .Home { rules_card(mut v, l, s) }
+    section(mut v, l, "sounds", "Sound in every mode")
+    card(mut v, l, "sound_card") { mut v =>
+        row(mut v, l, "voice", "Spoken warning", "Says that the Mac is guarded and a photo was saved.") { mut v =>
+            button(mut v, l, "play", "Play", false, .Play(0))
+            switch(mut v, l, "switch", "Spoken warning", s.set.voice, .FlipVoice)
+        }
+        line(mut v, l, "rule")
+        row(mut v, l, "alarm", "Alarm", "Follows the warning, and turns the volume up until you unlock.") { mut v =>
+            button(mut v, l, "play", "Play", false, .Play(1))
+            switch(mut v, l, "switch", "Alarm", s.set.alarm, .FlipAlarm)
+        }
+    }
+    section(mut v, l, "storage", "Photos and logs")
+    card(mut v, l, "storage_card") { mut v =>
+        row(mut v, l, "days", "Delete after ${days_words(s.set.days)}", "Older ones are removed by themselves.") { mut v =>
+            slider(mut v, l, "slider", "Days to keep photos and logs", s.set.days.to_f32(), 1.0, MOST_DAYS.to_f32(), 1.0, 260.0, |x| .Days(x))
+        }
+        line(mut v, l, "rule")
+        row(mut v, l, "lock", "Lock with Touch ID", if s.asked is .Some(_) { "Waiting for you…" } else { "Encrypts photos and logs. Your Mac password opens them too." }) { mut v =>
+            switch(mut v, l, "switch", "Lock photos and logs with Touch ID", s.locked, .FlipLock)
+        }
+        line(mut v, l, "rule_2")
+        row(mut v, l, "all", "On this Mac now", "${size_words(s)}. ${if s.set.icloud || s.set.email { "Copies go to you and nobody else." } else { "Nothing is sent anywhere." }}") { mut v =>
+            if !s.visits.is_empty() { delete_button(mut v, l, "delete", "Delete All", s.sure == "all", "all") }
+        }
+    }
+    alerts_card(mut v, l, s)
+    section(mut v, l, "start", "Starting and updates")
+    card(mut v, l, "start_card") { mut v =>
+        row(mut v, l, "login", "Open No Touchy at login", if s.login == .NeedsApproval { "Waiting for you in System Settings, General, Login Items." } else { "So that it watches after a restart too. Its window stays closed then." }) { mut v =>
+            switch(mut v, l, "switch", "Open No Touchy at login", s.login != .Off, .FlipLogin)
+        }
+        line(mut v, l, "rule")
+        row(mut v, l, "updates", "Look for updates", "Asks GitHub for the newest version once a day. It sends nothing about you.") { mut v =>
+            switch(mut v, l, "switch", "Look for updates", s.set.updates, .FlipUpdates)
+        }
+        line(mut v, l, "rule_2")
+        row(mut v, l, "version", "No Touchy ${VERSION}", s.news.standing()) { mut v =>
+            if s.news.offers() { button(mut v, l, "update", "Update", true, .UpdateNow) }
+            else if !s.news.on_its_way() { button(mut v, l, "check", "Check Now", false, .CheckNews) }
+        }
+    }
+}
+
+/// The ways photos reach the owner.
+fn alerts_card(mut v: ui.View<Msg>, l: Look, s: State) {
+    section(mut v, l, "alerts", "Alerts when you are away")
+    card(mut v, l, "alerts_card") { mut v =>
+        row(mut v, l, "cloud", "Copy photos to iCloud Drive", "They show up in Files on your iPhone. The copies are not locked, and only you delete them.") { mut v =>
+            switch(mut v, l, "switch", "Copy photos to iCloud Drive", s.set.icloud, .FlipCloud)
+        }
+        line(mut v, l, "rule")
+        let about = if s.connecting { "Sending you a first email…" } else if s.set.email { mail_words(s.mail, s.address) } else if s.mail_form { "Off until you connect your address below." } else { "From your own address to itself. No server of ours is in between." }
+        row(mut v, l, "mail", "Email me the photos", about) { mut v =>
+            switch(mut v, l, "switch", "Email me the photos", s.set.email, .FlipMail)
+        }
+        if !s.mail_form || s.set.email { return }
+        line(mut v, l, "rule_2")
+        row(mut v, l, "address", "Your email address", "Gmail, iCloud, Yahoo, Fastmail or Zoho") { mut v =>
+            field(mut v, l, "field", "Your email address", s.typed, FIELD_W) { move t => .Address(t) }
+        }
+        row(mut v, l, "password", "App password", "Made for No Touchy alone, and kept in your Keychain. Not your usual one.") { mut v =>
+            field(mut v, l, "field", "App password", s.password, FIELD_W) { move t => .Password(t) }
+        }
+        v.row("answers", ui.Box { justify: .End, gap: 8.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 11.0 } }) { mut v =>
+            v.space()
+            if password_page(s.typed.trim()) is .Some(_) { button(mut v, l, "get", "Get an App Password", false, .GetPassword) }
+            button(mut v, l, "connect", if s.connecting { "Sending…" } else { "Connect" }, true, .Connect)
+        }
+    }
+}
+
+fn size_words(s: State) -> str {
+    let n: u64 = 0
+    for one in s.visits { n += one.photos.len() }
+    "${n} ${if n == 1 { "photo" } else { "photos" }}, ${if s.bytes < 1000000 { "${s.bytes / 1000} KB" } else { "${s.bytes / 1000000} MB" }}"
+}
+
+fn rules_card(mut v: ui.View<Msg>, l: Look, s: State) {
+    let small = v.style(ui.Style { font: whole(ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)), color: .Some(l.muted) })
+    section(mut v, l, "rules", "What sets it off in ${mode_name(s.set.mode)} mode")
+    let rules = s.set.rules()
+    card(mut v, l, "rules_card") { mut v =>
+        v.row("names", ui.Box { align: .Center, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.space()
+            v.text_box("photo", "Photo", fixed(PHOTO_W), .Hug, small)
+            v.text_box("sound", "Sound", fixed(SOUND_W), .Hug, small)
+        }
+        for c in 0..CAUSES {
+            v.col_ix(c, ui.Box {}) { mut v =>
+                if c > 0 { line(mut v, l, "rule") }
+                row(mut v, l, "row", CAUSE_NAMES[c], CAUSE_WORDS[c]) { mut v =>
+                    v.row("controls", ui.Box { w: fixed(PHOTO_W + SOUND_W), align: .Center }) { mut v =>
+                        v.row("photo", ui.Box { w: fixed(PHOTO_W), justify: .Center }) { mut v => switch(mut v, l, "switch", "${CAUSE_NAMES[c]}: take a photo", rules.all[c].photo, .FlipPhoto(c)) }
+                        segments(mut v, l, "sound", ["None", "Voice", "Alarm"], rules.all[c].sound, SOUND_W, |i| .SetSound(c, i))
+                    }
+                }
+            }
+        }
+    }
+}

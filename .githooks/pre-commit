@@ -1,0 +1,7 @@
+#!/bin/sh
+# Every commit raises the version. A clone turns this on with: git config core.hooksPath .githooks
+case "$(ps -o args= -p "$PPID")" in
+*--amend*) since=HEAD~1 ;;
+*) since=HEAD ;;
+esac
+exec ./version.sh check --staged "$since"

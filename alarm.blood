@@ -1,0 +1,199 @@
+/// What to do about what was noticed: take a photo, warn, sound the alarm, send. Calls nothing of Apple's.
+namespace notouchy
+
+/// Something noticed. All but `Locked`, `Unlocked` and `Tick` count only while the Mac is locked.
+@derive(Copy, std.Eq)
+pub enum Event { Locked, Unlocked, Tick, Carried, LidClosing, LidClosed, LidOpened, Typed, WrongPassword, Unplugged, UsbPlugged }
+
+/// Something to do.
+@derive(Copy, std.Eq)
+pub enum Do {
+    /// Take a photo, and keep it on this Mac.
+    Photo
+    /// The same, and keep it even if the owner turns out to be the one who did it.
+    KeepPhoto
+    /// It was the owner: throw away the photos that `Photo` took.
+    Forget
+    /// Say out loud that a photo was taken, then sound the alarm.
+    Sound
+    Hush
+    /// Nobody unlocked in time, but this was to stay silent: keep the photos, and go on watching.
+    Keep
+    /// Look up where the Mac is.
+    Place
+    /// Send every photo not sent yet, with the place.
+    Send
+}
+
+@derive(Copy, std.Eq)
+pub enum Phase { Off, Arming, Armed, Checking, Alarm, Stolen }
+
+/// Seconds from locking until it watches, so that walking away does not set it off.
+pub const ARM: f64 = 5.0
+/// Seconds to unlock after moving the Mac.
+pub const QUICK: f64 = 5.0
+/// Seconds to unlock after touching the lid or typing, which is how an owner comes back.
+pub const PATIENT: f64 = 20.0
+/// The wrong password that sounds the alarm.
+pub const WRONG: u64 = 3
+/// Seconds between photos while the alarm sounds. The one of a pick-up is often blurred.
+pub const DURING: f64 = 30.0
+/// Seconds of alarm before it goes quiet and only reports.
+pub const LOUD: f64 = 600.0
+/// Seconds between those reports.
+pub const REPORT: f64 = 300.0
+/// The Mac was asleep if nothing was heard for this many seconds.
+pub const SLEPT: f64 = 10.0
+/// The least seconds between photos, except of a wrong password.
+pub const GAP: f64 = 4.0
+
+pub struct Alarm {
+    pub phase: Phase = .Off
+    /// What each thing noticed sets off.
+    pub rules: Rules = Rules {}
+    /// How loud this gets if nobody unlocks: the loudest of what was noticed.
+    pub loud: u64 = 0
+    /// Something that asks for a photo was noticed, so the alarm takes more of them.
+    pub shoots: bool = false
+    /// When the phase ends by itself.
+    priv until: f64 = 0.0
+    priv wrong: u64 = 0
+    priv last_photo: f64 = -1000.0
+    priv heard: f64 = 0.0
+    /// The lid was opened, or the Mac woke up. That moves it, so moving takes away none of the time to unlock.
+    priv gentle: bool = false
+}
+
+/// Which rule an event follows, or `CAUSES` for none.
+pub fn cause(e: Event) -> u64 {
+    match e {
+        .Carried => MOVED
+        .LidClosing | .LidClosed | .LidOpened => LID
+        .Typed => TYPED
+        .WrongPassword => PASSWORD
+        .Unplugged => CHARGER
+        .UsbPlugged => USB
+        _ => CAUSES
+    }
+}
+
+/// Whether anything at all is to be done about an event.
+pub fn Alarm.minds(a: Alarm, e: Event) -> bool {
+    let c = cause(e)
+    c < CAUSES && (a.rules.all[c].photo || a.rules.all[c].sound > 0)
+}
+
+/// Takes in an event at `now`, in seconds, and answers what to do, in order.
+pub fn Alarm.step(mut a: Alarm, now: f64, e: Event) -> Vec<Do> {
+    let out: Vec<Do> = []
+    // The owner who closed the lid and opens it the next morning must get time to unlock.
+    if a.phase == .Checking && now - a.heard > SLEPT { a.until = now + PATIENT; a.gentle = true }
+    a.heard = now
+    match e {
+        .Unlocked => {
+            if a.phase == .Alarm || a.phase == .Stolen { out.push(.Hush) }
+            if a.phase == .Checking { out.push(.Forget) }
+            a = Alarm { rules: a.rules }
+            return out
+        }
+        .Locked => {
+            if a.phase == .Off { a = Alarm { phase: .Arming, rules: a.rules, until: now + ARM, heard: now } }
+            return out
+        }
+        .Tick => { a.pass(now, mut out); return out }
+        _ => {}
+    }
+    a.pass(now, mut out)
+    if a.phase == .Off || !a.minds(e) { return out }
+    let rule = a.rules.all[cause(e)]
+    let going = a.phase == .Alarm || a.phase == .Stolen
+    if e == .WrongPassword {
+        a.wrong += 1
+        if rule.photo { a.last_photo = now; a.shoots = true; out.push(.KeepPhoto) }
+        if going {
+            a.raise(rule.sound, mut out)
+            if rule.photo { out.push(.Send) }
+            return out
+        }
+        // Someone trying passwords is given time for the next, but not when the Mac was moved first.
+        if a.phase != .Checking { a.phase = .Checking; a.loud = rule.sound; a.until = now + PATIENT }
+        else if rule.sound > a.loud { a.loud = rule.sound; a.until = now + PATIENT }
+        if a.wrong >= WRONG && rule.sound > 0 { a.sound(now, mut out) }
+        return out
+    }
+    if a.phase == .Arming { return out }
+    if rule.photo && now - a.last_photo >= GAP {
+        a.last_photo = now
+        a.shoots = true
+        out.push(.Photo)
+        if going { out.push(.Send) }
+    }
+    if going { a.raise(rule.sound, mut out); return out }
+    let patient = e == .Typed || e == .LidOpened || e == .LidClosing
+    let by = now + (if patient { PATIENT } else { QUICK })
+    if a.phase == .Armed {
+        a.phase = .Checking
+        a.loud = rule.sound
+        a.until = by
+        a.gentle = e == .LidOpened
+        return out
+    }
+    // Opening the lid after typing is still an owner coming back. After a pick-up it is not.
+    if e == .LidOpened && a.until - now > QUICK { a.gentle = true }
+    let spared = a.gentle && e == .Carried
+    // What is louder brings its own time to unlock. What is quieter takes none away.
+    if rule.sound > a.loud { a.loud = rule.sound; a.until = if spared { now + PATIENT } else { by } }
+    else if rule.sound == a.loud && by < a.until && !spared { a.until = by }
+    out
+}
+
+/// Gets louder in the middle of the alarm.
+priv fn Alarm.raise(mut a: Alarm, sound: u64, mut out: Vec<Do>) {
+    if sound <= a.loud { return }
+    a.loud = sound
+    if a.phase == .Alarm { out.push(.Sound) }
+}
+
+/// Moves on to the next phase when its time has come.
+priv fn Alarm.pass(mut a: Alarm, now: f64, mut out: Vec<Do>) {
+    if a.phase == .Alarm && a.shoots && now < a.until && now - a.last_photo >= DURING {
+        a.last_photo = now
+        out.push(.Photo)
+        out.push(.Send)
+    }
+    if a.phase == .Off || a.phase == .Armed || now < a.until { return }
+    match a.phase {
+        .Arming => a.phase = .Armed
+        .Checking => a.sound(now, mut out)
+        .Alarm => {
+            a.phase = .Stolen
+            out.push(.Hush)
+            a.report(now, mut out)
+        }
+        .Stolen => a.report(now, mut out)
+        _ => {}
+    }
+}
+
+priv fn Alarm.sound(mut a: Alarm, now: f64, mut out: Vec<Do>) {
+    if a.loud == 0 {
+        a.phase = .Armed
+        a.gentle = false
+        out.push(.Keep)
+        out.push(.Send)
+        return
+    }
+    a.phase = .Alarm
+    a.until = now + LOUD
+    out.push(.Sound)
+    if a.shoots && now - a.last_photo >= GAP { a.last_photo = now; out.push(.Photo) }
+    out.push(.Place)
+    out.push(.Send)
+}
+
+priv fn Alarm.report(mut a: Alarm, now: f64, mut out: Vec<Do>) {
+    a.until = now + REPORT
+    if a.shoots { a.last_photo = now; out.push(.Photo) }
+    out.push(.Place)
+    out.push(.Send)
+}

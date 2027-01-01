@@ -1,0 +1,66 @@
+namespace notouchy
+
+test "only plain addresses and real app passwords are taken" {
+    assert is_address("a.b+c@gmail.com") && !is_address("a@b@c") && !is_address("") && !is_address("@gmail.com")
+    assert !is_address("a@gmail.com\nBcc: x") && !is_address("a b@gmail.com") && !is_address("a\"@gmail.com") && !is_address("a:b@gmail.com")
+    assert clean_password(" abcd efgh ijkl mnop ") == .Some("abcdefghijklmnop")
+    assert clean_password("  ") is .None && clean_password("a\nb") is .None
+    assert server_of("x@GMAIL.com") == .Some("smtps://smtp.gmail.com:465") && server_of("x@example.com") is .None
+}
+
+test "nothing in a password or a file's name can add a setting of its own" {
+    let s = mail_settings("smtps://h:465", "a@gmail.com", "p\"\\q", "Hi", "one\ntwo; \"three\"", ["2027-01-01 17.22.06 picked up, too dark.jpg"])
+    assert s.contains("user = \"a@gmail.com:p\\\"\\\\q\"\n")
+    assert s.contains("form-string = \"=one\\ntwo; \\\"three\\\"\"\n")
+    assert s.lines().len() == 14
+}
+
+test "a letter says what happened and when" {
+    let s = letter(["2027-01-01 17.22.06 picked up, too dark.jpg", "2027-01-01 17.23.00 what happened.txt"])
+    assert s.contains("2027-01-01 17:22:06  Picked up, but too dark to see much") && s.contains("17:23:00  The record of it is attached")
+    assert mail_words("sent 2027-01-01 17.22.06", "a@b.c") == "From a@b.c to itself. Last one sent 2027-01-01 at 17:22."
+    assert verdict("0") == .Yes && verdict("67") == .Refused && verdict("") == .Unreached && verdict("7") == .Unreached
+}
+
+test "the outbox fills only for what is on, and iCloud gets its copy" {
+    provide { std.sys.MemFs } {
+        let p = Parcel { name: "2027-01-01 17.22.06 picked up.jpg", data: [1, 2, 3] }
+        assert !enqueue("/g", Settings {}, p) && waiting("/g", CLOUD).is_empty()
+        assert enqueue("/g", Settings { icloud: true }, p)
+        assert waiting("/g", CLOUD) == [p.name.clone()] && waiting("/g", MAIL).is_empty()
+        to_cloud("/g", "/home")
+        assert waiting("/g", CLOUD).len() == 1
+        std.sys.Fs.make_dir_all(cloud_drive("/home")) catch { _ => assert false }
+        assert make_cloud("/home")
+        to_cloud("/g", "/home")
+        assert waiting("/g", CLOUD).is_empty()
+        assert (std.sys.Fs.read("${cloud_drive("/home")}/No Touchy/${p.name}") catch { _ => [] }) == [1, 2, 3]
+        assert enqueue("/g", Settings { email: true }, p)
+        empty_outbox("/g", MAIL)
+        assert waiting("/g", MAIL).is_empty()
+    }
+}
+
+/// Set NOTOUCHY_KEYCHAIN=1 to try the real Keychain with a made-up address.
+test "the Keychain keeps a password and forgets it" {
+    provide { std.Unsafe, Apple, std.sys.SystemEnv } {
+        if std.sys.Env.var("NOTOUCHY_KEYCHAIN") is .None { return }
+        let who = "test@example.invalid"
+        assert keep_password(who, "first") && keep_password(who, "second")
+        assert kept_password(who) == .Some("second")
+        forget_password(who)
+        assert kept_password(who) is .None
+    }
+}
+
+/// Set NOTOUCHY_SMTP to a server such as smtp://127.0.0.1:2525 and NOTOUCHY_FILES to a folder to send a real email there.
+test "curl takes the settings" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess } {
+        let .Some(to) = std.sys.Env.var("NOTOUCHY_SMTP") else { return }
+        let .Some(files) = std.sys.Env.var("NOTOUCHY_FILES") else { return }
+        let names: Vec<str> = ["2027-01-01 17.22.06 picked up, too dark.jpg"]
+        let s = mail_settings(to, "a@gmail.com", "pass\"word", "Someone touched your Mac", letter(names), names).replace("ssl-reqd\n", "")
+        assert post(s, files) == .Yes
+        assert post(s.replace("pass", "wrong"), files) == .Refused
+    }
+}

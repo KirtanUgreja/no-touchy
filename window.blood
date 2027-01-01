@@ -1,0 +1,485 @@
+/// No Touchy's window: what happened, and what to do when it does. It runs as a process of its own and
+/// shares only the settings file and the photo folder with the part that watches.
+namespace notouchy
+
+@derive(Copy, std.Eq) pub enum Page { History, Settings }
+@derive(Copy, std.Eq) pub enum Win { Main }
+
+@derive(Eq) pub enum Msg {
+    /// Look again at the folder, the settings and the system's theme.
+    Poll
+    Go(Page)
+    SetMode(Mode)
+    FlipPhoto(u64)
+    SetSound(u64, u64)
+    FlipVoice
+    FlipAlarm
+    Days(f32)
+    /// Play the voice (0) or the alarm (1), or stop them.
+    Play(u64)
+    /// Show this photo large.
+    Open(str)
+    Back
+    /// On to the next photo of the visit, or back one.
+    Step(bool)
+    /// Copy a photo, or all of a visit's, to Downloads.
+    Save(str)
+    Ask(str)
+    /// Delete a photo, a visit by its stamp, or `all`.
+    Delete(str)
+    Log(str)
+    Older
+    /// Show what is locked, after Touch ID or the password.
+    Unlock
+    Relock
+    /// Turn the lock on or off.
+    FlipLock
+    /// See whether the owner has answered.
+    Answer
+    FlipLogin
+    FlipCloud
+    /// Turn email alerts off, or show what is needed to turn them on.
+    FlipMail
+    Address(str)
+    Password(str)
+    /// Keep the password and send a first email.
+    Connect
+    /// Open the page where this address's provider makes app passwords.
+    GetPassword
+    FlipUpdates
+    CheckNews
+    UpdateNow
+    UpdateLater
+    Close
+}
+
+/// What to do once the owner has said yes.
+@derive(Copy, std.Eq) pub enum After { Show, TurnOn, TurnOff }
+
+/// A photo handed to the window, small for the list or whole.
+pub struct Picture { pub name: str, pub whole: bool, pub image: ui.ImageId }
+
+/// Visits shown before asking for older ones.
+const SHOWN: u64 = 12
+
+pub struct State {
+    /// The warning that Play started, so that it can be stopped.
+    pub line: Option<Line> = .None
+    pub dir: str
+    pub set: Settings = Settings {}
+    pub dark: bool = true
+    pub page: Page = .History
+    pub names: Vec<str> = []
+    pub visits: Vec<Visit> = []
+    /// What the photos and logs take up.
+    pub bytes: u64 = 0
+    pub today: str = ""
+    pub yesterday: str = ""
+    pub open: str = ""
+    /// The visit whose log is unfolded, and that log.
+    pub log_of: str = ""
+    pub log: str = ""
+    /// What is waiting for a second press before it is deleted.
+    pub sure: str = ""
+    pub note: str = ""
+    pub shown: u64 = SHOWN
+    /// The lock is on. Then `key` is what opens the photos, while they are open.
+    pub locked: bool = false
+    pub key: Option<Obj> = .None
+    pub asked: Option<Asked> = .None
+    pub after: After = .Show
+    /// The owner was asked to open the history since it was last locked. Calling that off is an answer too.
+    pub offered: bool = false
+    /// Since when another app has been in front, or 0.
+    pub away: f64 = 0.0
+    pub login: AtLogin = .Off
+    /// The address that alerts go to, and what is known about the last one.
+    pub address: str = ""
+    pub mail: str = ""
+    /// What is being typed to connect an address. The password is forgotten here as soon as it is handed over.
+    pub mail_form: bool = false
+    pub typed: str = ""
+    pub password: str = ""
+    /// The first email is on its way.
+    pub connecting: bool = false
+    pub news: News = News {}
+    /// The version whose offer was put off.
+    pub passed: str = ""
+    pub pictures: Vec<Picture> = []
+}
+
+/// The visit this photo belongs to, and its place there.
+pub fn State.find(s: State, photo: str) -> Option<(u64, u64)> {
+    for i in 0..s.visits.len() { for k in 0..s.visits[i].photos.len() { if s.visits[i].photos[k] == photo { return .Some((i, k)) } } }
+    .None
+}
+
+/// Takes in the names in the folder. What is gone is no longer shown.
+pub fn State.take_in(mut s: State, move names: Vec<str>) {
+    s.visits = visits(names)
+    s.names = move names
+    if !s.open.is_empty() && !s.names.contains(s.open) { s.open = "" }
+}
+
+/// The files that go when `what` is deleted.
+pub fn State.doomed(s: State, what: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if what == "all" { for n in s.names { if ours(n) { out.push(n.clone()) } }; return out }
+    for v in s.visits {
+        if v.stamp == what {
+            for p in v.photos { out.push(p.clone()) }
+            if v.log is .Some(l) { out.push(l.clone()) }
+        }
+    }
+    if out.is_empty() && ours(what) && s.names.contains(what) { out.push(what.clone()) }
+    out
+}
+
+/// The photo beside the open one in its visit, if there is one.
+pub fn State.beside(s: State, ahead: bool) -> Option<str> {
+    let .Some(at) = s.find(s.open) else { return .None }
+    let all = s.visits[at.0].photos.clone()
+    if ahead { if at.1 + 1 < all.len() { .Some(all[at.1 + 1].clone()) } else { .None } }
+    else if at.1 > 0 { .Some(all[at.1 - 1].clone()) } else { .None }
+}
+
+fn nothing_left(dir: str) -> bool needs { std.sys.Fs } {
+    for n in photo_files(dir) { if ours(n) { return false } }
+    true
+}
+
+/// Photos and logs are locked, and nobody has opened them.
+pub fn State.hidden(s: State) -> bool { s.locked && s.key is .None }
+
+/// Forgets the key and everything that was read with it.
+fn State.relock(mut s: State) needs { Apple } {
+    if s.key is .Some(k) { Apple.drop(k) }
+    s.key = .None
+    s.open = ""
+    s.log_of = ""
+    s.log = ""
+    s.sure = ""
+}
+
+/// Seconds behind other apps after which the history locks itself.
+pub const AWAY: f64 = 60.0
+
+/// Looks whether the window is in front, and answers whether to ask the owner to open the history now.
+pub fn State.greet(mut s: State, in_front: bool, now: f64) -> bool needs { Apple } {
+    if s.asked is .Some(_) { return false }
+    if !in_front {
+        if s.away == 0.0 { s.away = now }
+        if now - s.away >= AWAY { if s.key is .Some(_) { s.relock() }; s.offered = false }
+        return false
+    }
+    s.away = 0.0
+    if !s.hidden() || s.offered || s.page != .History { return false }
+    s.offered = true
+    true
+}
+
+fn State.ask(mut s: State, after: After, why: str) needs { std.Unsafe, Apple, objc.BlockSys, objc.BlockRuntime } {
+    if s.asked is .Some(_) { return }
+    s.after = after
+    s.asked = ask(why)
+    if s.asked is .None { s.note = "Touch ID and your password cannot be asked for right now" }
+}
+
+/// Goes on once the owner has answered.
+fn State.answered(mut s: State) needs { std.Unsafe, Apple, std.sys.Fs } {
+    let .Some(a) = s.asked else { return }
+    let said = a.reply()
+    if said is .Waiting { return }
+    s.asked = .None
+    let key: Option<Obj> = if said is .Yes { private_key(s.dir, a) } else { .None }
+    a.over()
+    let .Some(k) = key else {
+        // A lock that was never opened is not left lying about.
+        if s.after == .TurnOn && !s.locked { drop_lock(s.dir) }
+        if said is .Yes { s.note = "This Mac's security chip could not open the lock" }
+        if said is .Failed { s.note = "macOS could not ask for Touch ID or your password. Try again in a moment." }
+        return
+    }
+    match s.after {
+        .Show => {
+            s.key = .Some(k)
+            // What could not be sealed when it was saved.
+            if public_key(s.dir) is .Some(p) { let _ = seal_all(s.dir, p); Apple.drop(p) }
+        }
+        .TurnOn => {
+            // Nothing is sealed before it is certain that this key opens it again.
+            let p = read_key((std.sys.Fs.read("${s.dir}/lock.new") catch { _ => [] }).view_of(), false)
+            let works = if p is .Some(public) { unseal(k, (seal(public, [1, 2, 3]) ?? []).view_of()) == .Some([1, 2, 3]) } else { false }
+            if works { std.sys.Fs.rename("${s.dir}/lock.new", "${s.dir}/lock.public") catch { _ => works = false } }
+            if !works { Apple.drop(k); drop_lock(s.dir); s.note = "The lock could not be made, so nothing was changed"; return }
+            s.locked = true
+            s.key = .Some(k)
+            let failed = if p is .Some(public) { seal_all(s.dir, public) } else { 0 }
+            if p is .Some(public) { Apple.drop(public) }
+            s.note = if failed == 0 { "Photos and logs are locked from now on" } else { "${failed} files could not be locked. No Touchy tries again when you next unlock." }
+        }
+        .TurnOff => {
+            if s.key is .Some(old) { Apple.drop(old) }
+            s.key = .Some(k)
+            let failed = unseal_all(s.dir, k)
+            if failed > 0 { s.note = "${failed} files could not be opened, so the lock stays on"; return }
+            drop_lock(s.dir)
+            s.relock()
+            s.locked = false
+            s.note = "The lock is off"
+        }
+    }
+}
+
+/// The photos the window needs now, and whether it needs them whole.
+pub fn State.wanted(s: State) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    if s.hidden() { return out }
+    if !s.open.is_empty() { out.push((s.open.clone(), true)); return out }
+    if s.page != .History { return out }
+    for i in 0..std.num.min(s.shown, s.visits.len()) { for p in s.visits[i].photos { out.push((p.clone(), false)) } }
+    out
+}
+
+fn system_dark() -> bool needs { Apple } {
+    with_text("Apple Global Domain") { all =>
+        let _ = Apple.look_again(all)
+        with_text("AppleInterfaceStyle") { key =>
+            if Apple.preference(key, all) is .Some(v) {
+                defer Apple.drop(v)
+                with_text("Dark") { d => Apple.equal(v, d) != 0 }
+            } else { false }
+        }
+    }
+}
+
+fn State.look_around(mut s: State) needs { std.Unsafe, Apple, std.sys.Fs } {
+    s.dark = system_dark()
+    if saved_settings(s.dir) is .Some(new) { s.set = new }
+    s.locked = lock_is_on(s.dir)
+    if s.key is .Some(_) && locked() { s.relock(); s.offered = false }
+    if s.page == .Settings { s.login = at_login() }
+    s.news = news(s.dir)
+    s.address = mail_address(s.dir)
+    s.mail = mail_state(s.dir)
+    s.heard_back()
+    s.today = stamp(std.ffi.cstr_static("%Y-%m-%d"))
+    s.yesterday = stamp(std.ffi.cstr_static("%Y-%m-%d"), 86400)
+    let names = photo_files(s.dir)
+    if names == s.names { return }
+    s.bytes = 0
+    for n in names {
+        if !ours(n) { continue }
+        let st = std.sys.Fs.stat("${s.dir}/Photos/${n}") catch { _ => continue }
+        s.bytes += st.len
+    }
+    s.take_in(move names)
+}
+
+/// Turns email alerts on once the first email went out.
+fn State.heard_back(mut s: State) needs { std.Unsafe, Apple, std.sys.Fs } {
+    if !s.connecting || s.mail.is_empty() { return }
+    s.connecting = false
+    if s.mail.starts_with("sent ") {
+        s.set.email = true
+        s.mail_form = false
+        s.note = "An email from No Touchy is on its way to ${s.address}. Make sure that your phone tells you about it."
+        return
+    }
+    s.note = if s.mail.starts_with("refused") { "${s.address} did not accept that. It has to be an app password, not your usual one." }
+        else { "The email could not be sent. Check your connection, then try again." }
+    forget_password(s.address)
+}
+
+fn State.connect(mut s: State) needs { std.Unsafe, Apple, std.sys.Fs, std.sys.Process } {
+    let address = s.typed.trim()
+    if s.connecting { return }
+    if !is_address(address) { s.note = "That is not an email address No Touchy can use"; return }
+    if server_of(address) is .None { s.note = "No Touchy can send from Gmail, iCloud, Yahoo, Fastmail and Zoho addresses so far"; return }
+    let .Some(password) = clean_password(s.password) else { s.note = "Type the app password too"; return }
+    s.password = ""
+    if !keep_password(address, password) { s.note = "The Keychain did not take the password"; return }
+    std.sys.write_text("${s.dir}/mail-address.txt", address) catch { _ => { s.note = "The address could not be saved"; return } }
+    std.sys.Fs.remove("${s.dir}/mail.txt") catch { _ => {} }
+    s.address = address
+    s.mail = ""
+    s.connecting = true
+    run_errand(s.dir, "mailtest")
+}
+
+/// Where this address's provider makes app passwords.
+pub fn password_page(address: str) -> Option<str> {
+    let .Some(server) = server_of(address) else { return .None }
+    if server.contains("gmail") { return .Some("https://myaccount.google.com/apppasswords") }
+    if server.contains("me.com") { return .Some("https://account.apple.com/account/manage") }
+    if server.contains("yahoo") { return .Some("https://login.yahoo.com/account/security") }
+    .None
+}
+
+/// The version to offer at the top of the page, unless it was put off.
+pub fn State.offers(s: State) -> bool {
+    if s.news.on_its_way() { return true }
+    s.news.offers() && !(s.news.word == .Newer && s.news.version == s.passed)
+}
+
+fn State.save(mut s: State, what: str) needs { std.Unsafe, Apple, std.sys.Fs, std.sys.Env } {
+    let to = "${std.sys.Env.var("HOME") ?? ""}/Downloads"
+    let n: u64 = 0
+    for name in s.doomed(what) {
+        if !name.ends_with(".jpg") { continue }
+        let .Some(data) = read_open("${s.dir}/Photos/${name}", s.key) else { s.note = "A photo could not be opened"; return }
+        std.sys.Fs.write_atomic("${to}/No Touchy ${name}", data.view_of()) catch { _ => { s.note = "Could not write to Downloads. macOS may be blocking it in Privacy & Security, Files & Folders."; return } }
+        n += 1
+    }
+    s.note = if n == 1 { "Saved to Downloads" } else { "${n} photos saved to Downloads" }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.Unsafe, Apple, objc.BlockSys, objc.BlockRuntime, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if msg != .Poll && msg != .Answer { s.note = ""; if !(msg is .Ask(_)) && !(msg is .Delete(_)) { s.sure = "" } }
+    let was = s.set
+    match move msg {
+        .Poll => {
+            s.look_around()
+            if !locked() && s.greet(Apple.in_front(Apple.app(Apple.app_class())), Apple.now()) { s.ask(.Show, "show its photos") }
+        }
+        .Go(p) => { s.page = p; s.open = ""; if p == .Settings { s.login = at_login() } }
+        .SetMode(m) => s.set.mode = m
+        .FlipPhoto(c) => { let r = s.set.rules().all[c]; r.photo = !r.photo; s.set.set_rule(c, r) }
+        .SetSound(c, n) => { let r = s.set.rules().all[c]; r.sound = n; s.set.set_rule(c, r) }
+        .FlipVoice => s.set.voice = !s.set.voice
+        .FlipAlarm => s.set.alarm = !s.set.alarm
+        .Days(x) => s.set.days = std.num.clamp(x.to_u64(), 1, MOST_DAYS)
+        .Play(n) => {
+            if s.line is .Some(l) { l.hush() }
+            if n == 0 { let l = Line.find(true); l.say(); s.line = .Some(l) }
+            else if sound("alarm") is .Some(one) { let _ = Apple.stop_sound(one); let _ = Apple.play(one); Apple.release(one) }
+        }
+        .Open(name) => s.open = name
+        .Back => s.open = ""
+        .Step(ahead) => { if s.beside(ahead) is .Some(n) { s.open = n } }
+        .Save(what) => s.save(what)
+        .Ask(what) => s.sure = what
+        .Delete(what) => {
+            // Only what was asked about.
+            if s.sure != what { return }
+            let next = if s.open == what { s.beside(true) ?? (s.beside(false) ?? "") } else { "" }
+            for n in s.doomed(what) { std.sys.Fs.remove("${s.dir}/Photos/${n}") catch { _ => { s.note = "Some files could not be deleted" } } }
+            if what == "all" { empty_outbox(s.dir, CLOUD); empty_outbox(s.dir, MAIL) }
+            // With nothing left to open, a lock that cannot be opened can go too.
+            if what == "all" && s.hidden() && nothing_left(s.dir) { drop_lock(s.dir); s.note = "Everything is deleted, and the lock is off" }
+            s.sure = ""
+            s.open = next
+            s.look_around()
+        }
+        .Log(stamp) => {
+            if s.log_of == stamp { s.log_of = ""; return }
+            s.log_of = stamp.clone()
+            s.log = std.text.from_utf8(read_open("${s.dir}/Photos/${stamp}${LOG_END}", s.key) ?? []) catch { _ => "" }
+        }
+        .Older => s.shown += SHOWN
+        .Unlock => s.ask(.Show, "show its photos")
+        .Relock => { s.relock(); s.offered = true }
+        .FlipLock => {
+            if s.asked is .Some(_) { return }
+            if s.locked { s.ask(.TurnOff, "turn off the lock on its photos") }
+            else if make_lock(s.dir) { s.ask(.TurnOn, "lock its photos") }
+            else { drop_lock(s.dir); s.note = "This Mac has no security chip that No Touchy can use" }
+        }
+        .Answer => s.answered()
+        .FlipLogin => {
+            if !set_at_login(s.login == .Off) { s.note = "macOS did not accept that. System Settings, General, Login Items shows what it allows." }
+            s.login = at_login()
+        }
+        .FlipCloud => {
+            if s.set.icloud { s.set.icloud = false; empty_outbox(s.dir, CLOUD) }
+            else if make_cloud(std.sys.Env.var("HOME") ?? "") { s.set.icloud = true }
+            else { s.note = "No Touchy cannot reach iCloud Drive. Check that it is on in System Settings, and allowed under Privacy & Security, Files & Folders." }
+        }
+        .FlipMail => {
+            if s.connecting { return }
+            if !s.set.email { s.mail_form = !s.mail_form; s.password = ""; if s.typed.is_empty() { s.typed = s.address.clone() }; return }
+            s.set.email = false
+            empty_outbox(s.dir, MAIL)
+            forget_password(s.address)
+            s.note = "Email alerts are off, and the password is gone from the Keychain"
+        }
+        .Address(t) => s.typed = t
+        .Password(t) => s.password = t
+        .Connect => s.connect()
+        .GetPassword => {
+            if password_page(s.typed.trim()) is .Some(page) { let _ = std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/open", page])) catch { _ => return } }
+        }
+        .FlipUpdates => s.set.updates = !s.set.updates
+        .CheckNews => run_errand(s.dir, "look")
+        .UpdateNow => {
+            if !s.news.offers() { return }
+            tell(s.dir, .Fetching, s.news.version)
+            s.news.word = .Fetching
+            run_errand(s.dir, "update")
+        }
+        .UpdateLater => {
+            s.passed = s.news.version.clone()
+            std.sys.write_text("${s.dir}/passed.txt", s.passed) catch { _ => {} }
+        }
+        .Close => cmds.quit()
+    }
+    if s.set != was { save_settings(s.dir, s.set) }
+}
+
+/// Gives the window the first photo it needs and has not got. One at a time, so that it stays quick to use.
+fn hand_over(mut r: ui.app.Runner<Win, Msg>, mut s: State) -> bool needs { std.Unsafe, Apple, ui.WindowHost, std.sys.Fs } {
+    for w in s.wanted() {
+        let have = false
+        for p in s.pictures { if p.name == w.0 && p.whole == w.1 { have = true } }
+        if have { continue }
+        let id = ui.ImageId.none()
+        let data = read_open("${s.dir}/Photos/${w.0}", s.key) ?? []
+        // Two eighths of the size is plenty for the list. What cannot be read is noted down as having no picture.
+        let got = image.jpeg_decode(data.view_of(), image.Caps {}, if w.1 { 8 } else { 2 }) catch { _ => image.Image { w: 0, h: 0, pixels: [] } }
+        let open = r.with_window(.Main, |mut win| { if got.w > 0 { id = win.upload_image(got.pixels.view_of(), got.w.to_u64(), got.h.to_u64()) } })
+        if !open { return false }
+        s.pictures.push(Picture { name: w.0.clone(), whole: w.1, image: id })
+        r.invalidate(.Main)
+        return true
+    }
+    false
+}
+
+/// Lets go of whole photos that are no longer open: each takes eight megabytes.
+fn let_go(mut r: ui.app.Runner<Win, Msg>, mut s: State) needs { ui.WindowHost } {
+    let kept: Vec<Picture> = []
+    for p in s.pictures {
+        if s.hidden() || (p.whole && p.name != s.open) || !s.names.contains(p.name) { let id = p.image; let _ = r.with_window(.Main, |mut w| w.release_image(id)) }
+        else { kept.push(Picture { name: p.name.clone(), whole: p.whole, image: p.image }) }
+    }
+    s.pictures = move kept
+}
+
+fn shell_of(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window_with(.Main, "No Touchy", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: WIN_W, h: WIN_H }, min: .Some(ui.Size { w: WIN_W, h: 420.0 }), toolbar: .Unified {}, close: .Ask }
+        theme: if s.dark { .Dark } else { .Light }, capacity: 2048
+    })
+    sh.on_close(.Close)
+    sh.on_quit(.Close)
+    sh.every("poll", std.time.millis(if s.hidden() || s.connecting || s.news.on_its_way() { 400 } else { 2000 }), .Poll)
+    if s.asked is .Some(_) { sh.every("answer", std.time.millis(150), .Answer) }
+}
+
+pub fn show_window(dir: str) needs { std.Unsafe, Apple, objc.BlockSys, objc.BlockRuntime, ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let s = State { dir: dir.clone(), passed: (std.sys.Fs.read_text("${dir}/passed.txt") catch { _ => "" }).trim() }
+    s.look_around()
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    let first = true
+    while r.next(
+        mut s,
+        |s, mut sh| shell_of(s, mut sh),
+        |_w, s, mut v| draw(s, mut v),
+        |mut s, move msg, mut cmds| update(mut s, move msg, mut cmds),
+    ) {
+        if first { first = false; Apple.front(Apple.app(Apple.app_class()), true) }
+        let_go(mut r, mut s)
+        let _ = hand_over(mut r, mut s)
+    }
+}

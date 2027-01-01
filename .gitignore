@@ -1,0 +1,5 @@
+dist/
+.blood/
+# Recordings that may not be passed on.
+sounds/own/
+.DS_Store

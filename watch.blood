@@ -1,0 +1,109 @@
+/// Tells a theft from a bumped table, and a closing lid from a still one. Calls nothing of Apple's.
+namespace notouchy
+
+/// What the motion sensor said during one quarter of a second.
+@derive(Copy)
+@repr(C)
+pub struct Reading {
+    /// How many times it spoke.
+    pub n: u64
+    /// The pull it felt, added up. Its direction says how the Mac is tilted.
+    pub x: f64
+    pub y: f64
+    pub z: f64
+    /// The weakest and the strongest pull, in units of gravity. Far apart means shaken.
+    pub low: f64
+    pub high: f64
+}
+
+@derive(Copy, std.Eq)
+pub enum Feel { Still, Moving, Bumped, Carried, Blind }
+
+/// Carried: tilted further than this, in degrees. Bumps on 1 January reached 5, and walking passed 20.
+pub const CARRIED_TILT: f64 = 7.0
+/// Or moving for this many quarters of a second, which a bump is not.
+pub const CARRIED_FOR: u64 = 9
+/// Anything less than these is stillness.
+pub const STILL_TILT: f64 = 3.0
+pub const STILL_SHAKE: f64 = 0.08
+/// This many still quarters end a movement.
+pub const CALM: u64 = 4
+/// This many silent quarters mean that the sensor is gone.
+pub const SILENT: u64 = 4
+
+@derive(Copy)
+pub struct Watch {
+    /// How the Mac lay when it was left.
+    priv rest: Reading
+    priv moving: u64 = 0
+    priv calm: u64 = 0
+    priv silent: u64 = 0
+    priv told: bool = false
+}
+
+/// Starts from how the Mac lies now, or `None` if the sensor said nothing of use.
+pub fn Watch.start(rest: Reading) -> Option<Watch> {
+    if rest.n == 0 || pull(rest) <= 0.0 { return .None }
+    .Some(Watch { rest: rest })
+}
+
+/// A Mac that lies flat.
+pub fn Watch.blank() -> Watch { Watch { rest: Reading { n: 1, x: 0.0, y: 0.0, z: -1.0, low: 1.0, high: 1.0 } } }
+
+priv fn pull(r: Reading) -> f64 { std.f64.sqrt(r.x * r.x + r.y * r.y + r.z * r.z) }
+
+/// How far `b` is tilted from `a`, in degrees.
+pub fn tilt(a: Reading, b: Reading) -> f64 {
+    let size = pull(a) * pull(b)
+    if size <= 0.0 { return 0.0 }
+    let c = (a.x * b.x + a.y * b.y + a.z * b.z) / size
+    std.f64.acos(if c > 1.0 { 1.0 } else if c < -1.0 { -1.0 } else { c }) * 57.29577951308232
+}
+
+/// Takes in the next quarter of a second. `Carried` and `Blind` are said once, until the Mac is still or the sensor is back.
+pub fn Watch.feel(mut w: Watch, r: Reading) -> Feel {
+    if r.n == 0 {
+        w.silent += 1
+        return if w.silent == SILENT { .Blind } else { .Still }
+    }
+    w.silent = 0
+    let leaning = tilt(w.rest, r)
+    if leaning <= STILL_TILT && r.high - r.low <= STILL_SHAKE {
+        if w.moving == 0 { return .Still }
+        w.calm += 1
+        if w.calm < CALM { return .Moving }
+        let bump = !w.told
+        w.moving = 0
+        w.calm = 0
+        w.told = false
+        return if bump { .Bumped } else { .Still }
+    }
+    w.calm = 0
+    w.moving += 1
+    if !w.told && (leaning > CARRIED_TILT || w.moving >= CARRIED_FOR) {
+        w.told = true
+        return .Carried
+    }
+    .Moving
+}
+
+/// Watches the lid's angle, so that a photo is taken while the camera still sees something.
+pub struct Lid { priv top: Option<u32> = .None, priv told: bool = false }
+
+/// The lid is coming down once it has dropped this many degrees from the highest it was.
+pub const DROP: u32 = 5
+/// Below this, the camera sees only the keyboard.
+pub const TOO_LOW: u32 = 25
+
+/// True once for each time the lid comes down.
+pub fn Lid.closing(mut l: Lid, angle: u32) -> bool {
+    let .Some(top) = l.top else { l.top = .Some(angle); return false }
+    if angle >= top {
+        l.top = .Some(angle)
+        l.told = false
+        return false
+    }
+    if l.told || top - angle < DROP || angle < TOO_LOW { return false }
+    l.told = true
+    true
+}

@@ -1,0 +1,261 @@
+/// Every call to Apple's code, and nothing else.
+namespace notouchy
+
+/// Any object or pointer of Apple's.
+@repr(transparent) @derive(Copy)
+pub struct Obj { priv raw: u64 }
+
+pub extern service Apple {
+    fn text_raw(alloc: Option<Obj>, s: std.ffi.CStr, enc: u32) -> Obj = "CFStringCreateWithCString"
+    fn number_raw(alloc: Option<Obj>, kind: i64, mut v: i32) -> Obj = "CFNumberCreate"
+    fn number_get(n: Obj, kind: i64, mut v: i32) -> u8 = "CFNumberGetValue"
+    fn bool_get(b: Obj) -> u8 = "CFBooleanGetValue"
+    fn equal(a: Obj, b: Obj) -> u8 = "CFEqual"
+    fn drop(o: Obj) = "CFRelease"
+    fn lookup(d: Obj, key: Obj) -> Option<Obj> = "CFDictionaryGetValue"
+    fn now() -> f64 = "CFAbsoluteTimeGetCurrent"
+    fn main_loop() -> Obj = "CFRunLoopGetMain"
+
+    fn bytes(n: u64, size: u64) -> std.ffi.MutPtr<u8> = "calloc"
+    fn motion_room(n: u64, size: u64) -> std.ffi.MutPtr<Reading> = "calloc"
+    fn clock(mut t: i64) -> i64 = "time"
+    fn local(mut t: i64, tm: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> = "localtime_r"
+    fn stamp(out: std.ffi.MutPtr<u8>, max: u64, form: std.ffi.CStr, tm: std.ffi.MutPtr<u8>) -> u64 = "strftime"
+
+    fn matching(name: std.ffi.CStr) -> Obj = "IOServiceMatching"
+    fn services(port: u32, what: Obj, mut it: u32) -> i32 = "IOServiceGetMatchingServices"
+    fn next(it: u32) -> u32 = "IOIteratorNext"
+    fn let_go(o: u32) -> i32 = "IOObjectRelease"
+    fn prop(s: u32, key: Obj, alloc: Option<Obj>, opts: u32) -> Option<Obj> = "IORegistryEntryCreateCFProperty"
+    fn set_prop(s: u32, key: Obj, v: Obj) -> i32 = "IORegistryEntrySetCFProperty"
+    fn hid_new(alloc: Option<Obj>, s: u32) -> Option<Obj> = "IOHIDDeviceCreate"
+    fn hid_open(d: Obj, opts: u32) -> i32 = "IOHIDDeviceOpen"
+    fn hid_ask(d: Obj, kind: u32, id: i64, buf: std.ffi.MutPtr<u8>, mut len: i64) -> i32 = "IOHIDDeviceGetReport"
+    fn hid_listen(d: Obj, buf: std.ffi.MutPtr<u8>, len: i64, f: std.ffi.CFn<fn(std.ffi.MutPtr<Reading>, i32, Option<Obj>, u32, u32, std.ffi.Ptr<u8>, i64) -> ()>, to: std.ffi.MutPtr<Reading>) = "IOHIDDeviceRegisterInputReportCallback"
+    fn hid_schedule(d: Obj, loop_: Obj, mode: Obj) = "IOHIDDeviceScheduleWithRunLoop"
+    fn power() -> Option<Obj> = "IOPSCopyPowerSourcesInfo"
+    fn power_kind(p: Obj) -> Option<Obj> = "IOPSGetProvidingPowerSourceType"
+    fn session() -> Option<Obj> = "CGSessionCopyCurrentDictionary"
+    fn since(state: i32, kind: u32) -> f64 = "CGEventSourceSecondsSinceLastEventType"
+
+    fn sel(name: std.ffi.CStr) -> Obj = "sel_registerName"
+    fn class_new(parent: Obj, name: std.ffi.CStr, extra: u64) -> Option<Obj> = "objc_allocateClassPair"
+    fn class_done(c: Obj) = "objc_registerClassPair"
+    fn photo_method(c: Obj, sel: Obj, f: std.ffi.CFn<fn(Obj, Obj, Option<Obj>, Option<Obj>, Option<Obj>) -> ()>, types: std.ffi.CStr) -> u8 = "class_addMethod"
+    fn menu_method(c: Obj, sel: Obj, f: std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>, types: std.ffi.CStr) -> u8 = "class_addMethod"
+    fn instance(c: Obj, extra: u64) -> Option<Obj> = "class_createInstance"
+    fn room(o: Obj) -> std.ffi.MutPtr<u64> = "object_getIndexedIvars"
+    fn retain(o: Obj) -> Obj = "objc_retain"
+    fn release(o: Obj) = "objc_release"
+    fn pool() -> Obj = "objc_autoreleasePoolPush"
+    fn drain(p: Obj) = "objc_autoreleasePoolPop"
+    @c_symbol("notouchy_on_report") fn on_report_fn() -> std.ffi.CFn<fn(std.ffi.MutPtr<Reading>, i32, Option<Obj>, u32, u32, std.ffi.Ptr<u8>, i64) -> ()>
+    @c_symbol("notouchy_on_photo") fn on_photo_fn() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>, Option<Obj>, Option<Obj>) -> ()>
+    @c_symbol("notouchy_on_menu") fn on_menu_fn() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+
+    @objc_class("NSObject") fn ns_object() -> Obj
+    @objc("new") fn make(c: Obj) -> Obj
+    @objc("alloc") fn alloc(c: Obj) -> Obj
+
+    // The app and its menu.
+    @objc_class("NSApplication") fn app_class() -> Obj
+    @objc_class("NSDate") fn date_class() -> Obj
+    @objc_class("NSProcessInfo") fn process_class() -> Obj
+    @objc_class("NSStatusBar") fn bar_class() -> Obj
+    @objc_class("NSImage") fn image_class() -> Obj
+    @objc_class("NSMenu") fn menu_class() -> Obj
+    @objc_class("NSMenuItem") fn item_class() -> Obj
+    @objc("sharedApplication") fn app(c: Obj) -> Obj
+    @objc("finishLaunching") fn launched(a: Obj)
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn event(a: Obj, mask: u64, until: Obj, mode: Obj, take: bool) -> Option<Obj>
+    @objc("sendEvent:") fn send(a: Obj, e: Obj)
+    @objc("dateWithTimeIntervalSinceNow:") fn soon(c: Obj, seconds: f64) -> Obj
+    @objc("processInfo") fn process(c: Obj) -> Obj
+    @objc("beginActivityWithOptions:reason:") fn begin(p: Obj, options: u64, why: Obj) -> Obj
+    @objc("endActivity:") fn end(p: Obj, token: Obj)
+    @objc("systemStatusBar") fn bar(c: Obj) -> Obj
+    @objc("statusItemWithLength:") fn status_item(b: Obj, length: f64) -> Obj
+    @objc("button") fn button(i: Obj) -> Option<Obj>
+    @objc("setImage:") fn set_image(o: Obj, image: Option<Obj>)
+    @objc("setToolTip:") fn set_tip(o: Obj, tip: Obj)
+    @objc("setMenu:") fn set_menu(o: Obj, menu: Obj)
+    @objc("imageWithSystemSymbolName:accessibilityDescription:") fn symbol(c: Obj, name: Obj, about: Obj) -> Option<Obj>
+    @objc("initWithTitle:action:keyEquivalent:") fn item_init(i: Obj, title: Obj, action: Option<Obj>, key: Obj) -> Obj
+    @objc("separatorItem") fn separator(c: Obj) -> Obj
+    @objc("setTarget:") fn set_target(i: Obj, to: Obj)
+    @objc("setTag:") fn set_tag(i: Obj, tag: i64)
+    @objc("tag") fn tag(i: Obj) -> i64
+    @objc("setState:") fn set_state(i: Obj, on: i64)
+    @objc("setTitle:") fn set_title(i: Obj, title: Obj)
+    @objc("setEnabled:") fn set_enabled(i: Obj, on: bool)
+    @objc("setHidden:") fn set_hidden(i: Obj, on: bool)
+    @objc("setAutoenablesItems:") fn set_auto(m: Obj, on: bool)
+    @objc("addItem:") fn add_item(m: Obj, i: Obj)
+    @objc_class("NSRunningApplication") fn other_class() -> Obj
+    @objc("runningApplicationWithProcessIdentifier:") fn other(c: Obj, pid: i32) -> Option<Obj>
+    @objc("activateWithOptions:") fn bring(a: Obj, options: u64) -> bool
+    @objc("isActive") fn in_front(a: Obj) -> bool
+    @objc("activateIgnoringOtherApps:") fn front(a: Obj, really: bool)
+    fn preference(key: Obj, app: Obj) -> Option<Obj> = "CFPreferencesCopyAppValue"
+    fn look_again(app: Obj) -> u8 = "CFPreferencesAppSynchronize"
+
+    // The camera.
+    @objc_class("AVCaptureDevice") fn device() -> Obj
+    @objc_class("AVCaptureSession") fn session_class() -> Obj
+    @objc_class("AVCaptureDeviceInput") fn input_class() -> Obj
+    @objc_class("AVCapturePhotoOutput") fn output_class() -> Obj
+    @objc_class("AVCapturePhotoSettings") fn settings_class() -> Obj
+    @objc("authorizationStatusForMediaType:") fn camera_status(c: Obj, media: Obj) -> i64
+    @objc("requestAccessForMediaType:completionHandler:") fn ask_camera(c: Obj, media: Obj, done: objc.ObjcBlock<fn(bool) -> ()>)
+    @objc_block("repeatable") fn on_answer(f: bool -> ()) -> objc.ObjcBlock<fn(bool) -> ()>
+    @objc("defaultDeviceWithDeviceType:mediaType:position:") fn camera(c: Obj, kind: Obj, media: Obj, position: i64) -> Option<Obj>
+    @objc("deviceInputWithDevice:error:") fn input(c: Obj, dev: Obj, err: Option<Obj>) -> Option<Obj>
+    @objc("canAddInput:") fn can_input(s: Obj, i: Obj) -> bool
+    @objc("addInput:") fn add_input(s: Obj, i: Obj)
+    @objc("canAddOutput:") fn can_output(s: Obj, o: Obj) -> bool
+    @objc("addOutput:") fn add_output(s: Obj, o: Obj)
+    @objc("startRunning") fn start(s: Obj)
+    @objc("stopRunning") fn stop(s: Obj)
+    @objc("isRunning") fn running(s: Obj) -> bool
+    @objc("photoSettings") fn photo_settings(c: Obj) -> Obj
+    @objc("capturePhotoWithSettings:delegate:") fn shoot(o: Obj, settings: Obj, to: Obj)
+    @objc("fileDataRepresentation") fn photo_data(p: Obj) -> Option<Obj>
+    @objc("length") fn size(d: Obj) -> u64
+    @objc("writeToFile:atomically:") fn save(d: Obj, path: Obj, whole: bool) -> bool
+
+    // The lock.
+    fn find_symbol(handle: i64, name: std.ffi.CStr) -> std.ffi.MutPtr<Obj> = "dlsym"
+    fn cell(n: u64, size: u64) -> std.ffi.MutPtr<u64> = "calloc"
+    fn fill(at: std.ffi.MutPtr<u64>, byte: i32, n: u64) -> std.ffi.MutPtr<u64> = "memset"
+    fn data_new(alloc: Option<Obj>, d: [u8]) -> Obj = "CFDataCreate"
+    fn data_get(d: Obj, from: i64, n: i64, mut out: [u8]) = "CFDataGetBytes"
+    fn access(alloc: Option<Obj>, when: Obj, flags: u64, err: Option<Obj>) -> Option<Obj> = "SecAccessControlCreateWithFlags"
+    fn key_make(about: Obj, err: Option<Obj>) -> Option<Obj> = "SecKeyCreateRandomKey"
+    fn key_read(data: Obj, about: Obj, err: Option<Obj>) -> Option<Obj> = "SecKeyCreateWithData"
+    fn key_write(k: Obj, err: Option<Obj>) -> Option<Obj> = "SecKeyCopyExternalRepresentation"
+    fn key_public(k: Obj) -> Option<Obj> = "SecKeyCopyPublicKey"
+    fn key_about(k: Obj) -> Option<Obj> = "SecKeyCopyAttributes"
+    fn encrypt(k: Obj, how: Obj, data: Obj, err: Option<Obj>) -> Option<Obj> = "SecKeyCreateEncryptedData"
+    fn decrypt(k: Obj, how: Obj, data: Obj, err: Option<Obj>) -> Option<Obj> = "SecKeyCreateDecryptedData"
+    @objc_class("NSMutableDictionary") fn table_class() -> Obj
+    @objc_class("LAContext") fn context_class() -> Obj
+    @objc("setObject:forKey:") fn put(d: Obj, v: Obj, key: Obj)
+    @objc("evaluateAccessControl:operation:localizedReason:reply:") fn ask_owner(c: Obj, access: Obj, what: i64, why: Obj, done: objc.ObjcBlock<fn(bool, Option<Obj>) -> ()>)
+    @objc_block("repeatable") fn on_reply(f: (bool, Option<Obj>) -> ()) -> objc.ObjcBlock<fn(bool, Option<Obj>) -> ()>
+    @objc("invalidate") fn call_off(c: Obj)
+    @objc("setInteractionNotAllowed:") fn stay_quiet(c: Obj, yes: bool)
+    @objc("code") fn error_code(e: Obj) -> i64
+
+    // The Keychain, and changing two apps' places.
+    fn item_add(d: Obj, out: Option<Obj>) -> i32 = "SecItemAdd"
+    fn item_find(d: Obj, mut out: u64) -> i32 = "SecItemCopyMatching"
+    fn item_delete(d: Obj) -> i32 = "SecItemDelete"
+    fn change_places(a: std.ffi.CStr, b: std.ffi.CStr, how: u32) -> i32 = "renamex_np"
+
+    // Opening at login.
+    @objc_class("SMAppService") fn login_class() -> Obj
+    @objc("mainAppService") fn login_item(c: Obj) -> Obj
+    @objc("status") fn login_status(s: Obj) -> i64
+    @objc("registerAndReturnError:") fn login_add(s: Obj, err: Option<Obj>) -> bool
+    @objc("unregisterAndReturnError:") fn login_remove(s: Obj, err: Option<Obj>) -> bool
+
+    // The voice and the siren.
+    @objc_class("NSSound") fn sound_class() -> Obj
+    @objc("soundNamed:") fn sound_named(c: Obj, name: Obj) -> Option<Obj>
+    @objc("setLoops:") fn set_loops(s: Obj, on: bool)
+    @objc("play") fn play(s: Obj) -> bool
+    @objc("stop") fn stop_sound(s: Obj) -> bool
+    @objc_class("NSSpeechSynthesizer") fn speaker_class() -> Obj
+    @objc("startSpeakingString:") fn speak(s: Obj, line: Obj) -> bool
+    @objc("stopSpeaking") fn stop_speaking(s: Obj)
+    @objc("setVolume:") fn set_speech_volume(s: Obj, v: f32)
+    @objc("isSpeaking") fn is_speaking(s: Obj) -> bool
+}
+
+/// A string for Apple. Whoever asked lets go of it with `Apple.drop`.
+pub fn text(s: str) -> Obj needs { Apple } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(s) catch { _ => std.ffi.cstr_static("") }
+        Apple.text_raw(.None, c, 0x08000100)
+    }
+}
+
+/// Lends `s` to `f` as Apple's string.
+pub fn with_text<R: ?Discard>(s: str, f: Obj -> R) -> R needs { Apple } {
+    let t = text(s)
+    defer Apple.drop(t)
+    f(t)
+}
+
+priv fn part(p: std.ffi.Ptr<u8>, at: u64) -> f64 needs { std.Unsafe } {
+    let v: u32 = 0
+    for i in 0..4 { v = v | (p.read_at(at + i).to_u32() << (i * 8).to_u32()) }
+    let whole: i64 = v.to_i64()
+    (if whole >= 0x80000000 { whole - 0x100000000 } else { whole }).to_f64() / 65536.0
+}
+
+/// The motion sensor sends 22 bytes: three numbers from the sixth on, in units of gravity.
+/// It runs on the main thread, between two looks of the app, so they never touch `to` at once.
+@c_fn("notouchy_on_report")
+pub fn on_report(to: std.ffi.MutPtr<Reading>, result: i32, sender: Option<Obj>, kind: u32, id: u32, p: std.ffi.Ptr<u8>, len: i64) {
+    if len < 18 { return }
+    provide { std.Unsafe } {
+        let m = to.read()
+        let x = part(p, 6)
+        let y = part(p, 10)
+        let z = part(p, 14)
+        let g = std.f64.sqrt(x * x + y * y + z * z)
+        if m.n == 0 { m.low = g; m.high = g }
+        if g < m.low { m.low = g }
+        if g > m.high { m.high = g }
+        m.n += 1
+        m.x += x
+        m.y += y
+        m.z += z
+        to.write(m)
+    }
+}
+
+/// Keeps the photo beside the receiver: the data second, and then first 1 (got it) or 2 (failed).
+@c_fn("notouchy_on_photo")
+pub fn on_photo(this: Obj, cmd: Obj, output: Option<Obj>, photo: Option<Obj>, err: Option<Obj>) {
+    provide { std.Unsafe, Apple } {
+        let room = Apple.room(this)
+        let state: u64 = 2
+        if err is .None {
+            if photo is .Some(p) {
+                if Apple.photo_data(p) is .Some(d) {
+                    let kept = Apple.retain(d)
+                    room.write_at(1, kept.raw)
+                    state = 1
+                }
+            }
+        }
+        room.write_at(0, state)
+    }
+}
+
+/// What the Keychain holds for this question. Whoever asked lets go of it.
+pub fn found_item(d: Obj) -> Option<Obj> needs { Apple } {
+    let raw: u64 = 0
+    if Apple.item_find(d, mut raw) != 0 || raw == 0 { return .None }
+    .Some(Obj { raw })
+}
+
+/// Writes down which menu item was chosen.
+@c_fn("notouchy_on_menu")
+pub fn on_menu(this: Obj, cmd: Obj, item: Option<Obj>) {
+    provide { std.Unsafe, Apple } {
+        if item is .Some(i) { Apple.room(this).write_at(0, Apple.tag(i).to_u64()) }
+    }
+}
+
+/// What a photo's receiver holds: `None` while it waits, and then the photo, or `None` inside if that failed.
+pub fn answer(receiver: Obj) -> Option<Option<Obj>> needs { std.Unsafe, Apple } {
+    let room = Apple.room(receiver)
+    match room.read_at(0) {
+        0 => .None
+        1 => .Some(.Some(Obj { raw: room.read_at(1) }))
+        _ => .Some(.None)
+    }
+}

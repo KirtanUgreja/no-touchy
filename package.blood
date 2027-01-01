@@ -1,0 +1,36 @@
+/// No Touchy: photographs whoever touches a locked MacBook, and warns them out loud.
+Package {
+    name: "notouchy"
+    version: "0.3.0"
+    entry: "notouchy.main"
+    ffi: Ffi {
+        symbols: [
+            "notouchy_*", "dlsym", "memset", "renamex_np", "Sec*", "CF*", "IO*", "CG*", "calloc", "time", "localtime_r", "strftime",
+            "sel_registerName", "objc_allocateClassPair", "objc_registerClassPair", "class_addMethod", "class_createInstance",
+            "object_getIndexedIvars", "objc_retain", "objc_release", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "_Block_copy",
+            "NSObject", "NSApplication", "NSDate", "NSImage", "NSMenu", "NSMenuItem", "NSProcessInfo", "NSSound", "NSStatusBar", "NSRunningApplication",
+            "AVCaptureDevice", "AVCaptureSession", "AVCaptureDeviceInput", "AVCapturePhotoOutput", "AVCapturePhotoSettings",
+            "new", "alloc", "length",
+            "sharedApplication", "finishLaunching", "nextEventMatchingMask:untilDate:inMode:dequeue:", "sendEvent:", "dateWithTimeIntervalSinceNow:",
+            "processInfo", "beginActivityWithOptions:reason:", "endActivity:",
+            "systemStatusBar", "statusItemWithLength:", "button", "setImage:", "setMenu:", "setToolTip:", "imageWithSystemSymbolName:accessibilityDescription:",
+            "initWithTitle:action:keyEquivalent:", "setTarget:", "setTag:", "tag", "setState:", "setTitle:", "addItem:", "separatorItem", "setAutoenablesItems:", "setEnabled:", "setHidden:",
+            "NSMutableDictionary", "LAContext", "SMAppService", "setObject:forKey:", "evaluateAccessControl:operation:localizedReason:reply:", "invalidate", "setInteractionNotAllowed:", "code",
+            "mainAppService", "status", "registerAndReturnError:", "unregisterAndReturnError:",
+            "runningApplicationWithProcessIdentifier:", "activateWithOptions:", "activateIgnoringOtherApps:", "isActive",
+            "authorizationStatusForMediaType:", "requestAccessForMediaType:completionHandler:",
+            "defaultDeviceWithDeviceType:mediaType:position:", "deviceInputWithDevice:error:", "canAddInput:", "addInput:", "canAddOutput:", "addOutput:",
+            "startRunning", "stopRunning", "isRunning", "photoSettings", "capturePhotoWithSettings:delegate:", "fileDataRepresentation", "writeToFile:atomically:",
+            "soundNamed:", "setLoops:", "play", "stop", "NSSpeechSynthesizer", "startSpeakingString:", "stopSpeaking", "setVolume:", "isSpeaking",
+        ]
+        macos: Link { frameworks: ["AppKit", "AVFoundation", "ApplicationServices", "CoreFoundation", "Foundation", "IOKit", "LocalAuthentication", "Security", "ServiceManagement"] }
+    }
+    deps: [
+        Dep { name: "objc", source: .Blood, allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "motion", source: .Blood },
+        Dep { name: "image", source: .Blood },
+    ]
+}

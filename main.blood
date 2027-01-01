@@ -1,0 +1,456 @@
+/// No Touchy: lock the Mac and walk away. Whoever touches it is photographed and warned out loud.
+/// Everything is saved on this Mac. Copies leave it only if the owner turned that on, and go to the owner alone.
+namespace notouchy
+
+/// The app does nothing else while it is on, so macOS must neither slow it down nor let the Mac fall asleep by itself.
+const WIDE_AWAKE: u64 = 0xFF00FFFFFF
+
+pub struct Guard {
+    priv dir: str
+    priv set: Settings
+    /// Seals photos and logs, if the owner turned the lock on.
+    priv public: Option<Obj> = .None
+    priv alarm: Alarm = Alarm {}
+    /// What happened since the Mac was locked. Saved only once something did.
+    priv story: str = ""
+    priv story_path: str = ""
+    priv eventful: bool = false
+    /// Photos to throw away if the owner unlocks in time.
+    priv loose: Vec<str> = []
+    /// Photos to send unless the owner unlocks in time.
+    priv held: Vec<Parcel> = []
+    /// The photo being taken is to be sent as soon as it is there.
+    priv send_next: bool = false
+    priv posted: f64 = 0.0
+    priv kept: u64 = 0
+    /// Pretends to be locked for 14 seconds, without camera or noise, to try the rest: `open No Touchy.app --args rehearse`.
+    priv rehearsal: bool = false
+}
+
+/// Now, or `ago` seconds before it, written as `form` says.
+pub fn stamp(form: std.ffi.CStr, ago: i64 = 0) -> str needs { std.Unsafe, Apple } {
+    let t: i64 = 0
+    let _ = Apple.clock(mut t)
+    t -= ago
+    let tm = Apple.bytes(1, 64)
+    let _ = Apple.local(mut t, tm)
+    let room = Apple.bytes(1, 64)
+    let n = Apple.stamp(room, 64, form, tm)
+    let b = std.bytes.Bytes.new()
+    for i in 0..n { b.push_byte(room.read_at(i)) }
+    b.to_str() catch { _ => "" }
+}
+
+/// Saves a photo or a log, sealed if the lock is on. If sealing fails it is saved as it is: a photo of a thief is worth more than the lock.
+fn Guard.put_away(g: Guard, path: str, data: [u8]) -> bool needs { std.Unsafe, Apple, std.sys.Fs } {
+    let sealed: Option<Vec<u8>> = if g.public is .Some(k) { seal(k, data) } else { .None }
+    if sealed is .Some(s) { std.sys.Fs.write_atomic(path, s.view_of()) catch { _ => return false } }
+    else { std.sys.Fs.write_atomic(path, data) catch { _ => return false } }
+    true
+}
+
+fn Guard.note(mut g: Guard, line: str) needs { std.Unsafe, Apple, std.sys.Fs } {
+    g.story.push("${stamp(std.ffi.cstr_static("%H:%M:%S"))}  ${line}\n")
+    if g.eventful { let _ = g.put_away(g.story_path, std.bytes.of_str(g.story).view_of()) }
+}
+
+/// Settings saved by the window or the menu. Half a file, or none, gives `None`.
+pub fn saved_settings(dir: str) -> Option<Settings> needs { std.sys.Fs } {
+    read_settings(std.sys.Fs.read_text("${dir}/settings.txt") catch { _ => return .None })
+}
+
+pub fn save_settings(dir: str, s: Settings) needs { std.sys.Fs } {
+    std.sys.Fs.write_atomic("${dir}/settings.txt", std.bytes.of_str(s.text()).view_of()) catch { _ => {} }
+}
+
+/// The names of everything in the photo folder.
+pub fn photo_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("${dir}/Photos") catch { _ => return out } { out.push(e.name.clone()) }
+    out
+}
+
+/// Deletes the photos and logs older than the owner wants to keep.
+fn Guard.tidy(g: Guard) needs { std.Unsafe, Apple, std.sys.Fs } {
+    let cutoff = stamp(std.ffi.cstr_static("%Y-%m-%d %H.%M.%S"), g.set.days.to_i64() * 86400)
+    for name in expired(photo_files(g.dir), cutoff) { std.sys.Fs.remove("${g.dir}/Photos/${name}") catch { _ => {} } }
+    for way in [CLOUD, MAIL] { for name in expired(waiting(g.dir, way), cutoff) { std.sys.Fs.remove("${outbox(g.dir, way)}/${name}") catch { _ => {} } } }
+}
+
+const WINDOW_PID: str = "[ -f window.pid ] && p=$(cat window.pid) && ps -p \"$$p\" -o command= | grep -q 'notouchy window$$'"
+
+/// The window is a process of its own, so that whatever happens to it, the watching goes on.
+fn Guard.open_window(g: Guard) needs { Apple, std.sys.Process, std.sys.Fs } {
+    shell("cd '${g.dir}' && { ${WINDOW_PID} || rm -f window.pid; }")
+    let pid = std.num.parse_i64((std.sys.Fs.read_text("${g.dir}/window.pid") catch { _ => "" }).trim()) catch { _ => 0 }
+    if pid > 0 {
+        if Apple.other(Apple.other_class(), pid.to_i32()) is .Some(a) { let _ = Apple.bring(a, 3) }
+        return
+    }
+    let me = std.sys.Process.self_path() catch { _ => return }
+    let _ = std.sys.Process.run_status(std.sys.argv_command(["/bin/sh", "-c", "cd \"$1\" && { \"$2\" window >/dev/null 2>&1 </dev/null & echo $! > window.pid; }", "sh", g.dir.clone(), me])) catch { _ => return }
+}
+
+fn Guard.close_window(g: Guard) needs { std.sys.Process } {
+    shell("cd '${g.dir}' && ${WINDOW_PID} && kill \"$$p\"; rm -f window.pid")
+}
+
+fn shell(line: str) needs { std.sys.Process } {
+    let _ = std.sys.Process.run_status(std.sys.argv_command(["/bin/sh", "-c", line.clone()])) catch { _ => return }
+}
+
+/// Ends the helper that reads the lock screen's log, also one left by a No Touchy that crashed. Only that helper is touched.
+fn Guard.stop_reading(g: Guard) needs { std.sys.Process } {
+    shell("cd '${g.dir}' && [ -f reader.pid ] && p=$(cat reader.pid) && rm -f reader.pid && ps -p \"$$p\" -o command= | grep -q '^/usr/bin/log stream' && kill \"$$p\"")
+}
+
+fn Guard.start_reading(g: Guard) needs { std.sys.Process } {
+    g.stop_reading()
+    shell("cd '${g.dir}' && : > refused.txt && { /usr/bin/log stream --style compact --predicate '${REFUSED}' > refused.txt 2>/dev/null & echo $! > reader.pid; }")
+}
+
+fn Guard.wrong(g: Guard) -> u64 needs { std.sys.Fs } {
+    let log = std.sys.Fs.read_text("${g.dir}/refused.txt") catch { _ => "" }
+    wrong_passwords(log)
+}
+
+fn said(e: Event) -> str {
+    match e {
+        .Carried => "picked up"
+        .LidClosing => "lid closing"
+        .LidClosed => "lid closed"
+        .LidOpened => "lid opened"
+        .Typed => "typing"
+        .WrongPassword => "wrong password"
+        .Unplugged => "charger unplugged"
+        .UsbPlugged => "USB plugged in"
+        _ => ""
+    }
+}
+
+fn done(d: Do) -> str {
+    match d { .Photo => "photo", .KeepPhoto => "photo to keep", .Forget => "forget photos", .Sound => "warning", .Hush => "hush", .Place => "place", .Send => "send", .Keep => "keep photos" }
+}
+
+/// Takes in one event, and does what the alarm answers.
+fn Guard.on(mut g: Guard, now: f64, e: Event, mut cam: Camera, mut voice: Voice) needs { std.Unsafe, Apple, std.sys.Fs, std.sys.Process } {
+    let before = g.alarm.phase
+    let what = said(e)
+    let todo = g.alarm.step(now, e)
+    if !what.is_empty() && before != .Arming && g.alarm.minds(e) {
+        g.eventful = true
+        g.note(what)
+    }
+    if g.alarm.phase != before {
+        match g.alarm.phase {
+            .Armed => g.note("watching")
+            .Checking => g.note("waiting for someone to unlock")
+            .Alarm => g.note("ALARM")
+            .Stolen => g.note("gone quiet, a photo every five minutes")
+            _ => {}
+        }
+    }
+    for d in todo {
+        if g.rehearsal { g.note("would do: ${done(d)}"); continue }
+        match d {
+            .Photo => cam.take(now, if what.is_empty() { "report" } else { what }, g.alarm.phase == .Alarm || g.alarm.phase == .Stolen)
+            .KeepPhoto => cam.take(now, what, true)
+            .Forget => {
+                if !cam.keeping() { cam.cancel() }
+                for path in g.loose { std.sys.Fs.remove(path) catch { _ => {} } }
+                if !g.loose.is_empty() { g.note("unlocked in time, ${g.loose.len()} photos thrown away") }
+                g.loose = []
+            }
+            .Keep => { g.kept += g.loose.len(); g.loose = []; cam.keep_it() }
+            .Sound => {
+                g.kept += g.loose.len()
+                g.loose = []
+                voice.start(now, g.set.voice, g.alarm.loud == ALARM_SOUND, g.alarm.shoots)
+            }
+            .Hush => voice.stop()
+            .Send => g.send_held(cam.keeping())
+            // The next version sends the place too.
+            .Place => {}
+        }
+    }
+}
+
+/// Sends what was held back. With no photo to send, an alarm is told by its log.
+fn Guard.send_held(mut g: Guard, more: bool) needs { std.Unsafe, Apple, std.sys.Fs } {
+    let n: u64 = 0
+    for p in g.held { if enqueue(g.dir, g.set, p) { n += 1 } }
+    g.held = []
+    g.send_next = more
+    if g.alarm.phase == .Alarm && !g.alarm.shoots {
+        let p = Parcel { name: "${stamp(std.ffi.cstr_static("%Y-%m-%d %H.%M.%S"))}${LOG_END}", data: std.bytes.of_str(g.story) }
+        if enqueue(g.dir, g.set, p) { n += 1 }
+    }
+    if n > 0 { g.posted = 0.0; g.note("${n} on the way to you") }
+}
+
+/// Starts this program once more for one errand, and does not wait for it. One of each kind at a time.
+fn Guard.errand(g: Guard, what: str) needs { std.sys.Process } { run_errand(g.dir, what) }
+
+pub fn run_errand(dir: str, what: str) needs { std.sys.Process } {
+    let me = std.sys.Process.self_path() catch { _ => return }
+    let line = "cd \"$1\" && { [ -f \"$3.pid\" ] && ps -p \"$(cat \"$3.pid\")\" -o command= | grep -q \"notouchy $3$$\"; } || { \"$2\" \"$3\" >/dev/null 2>&1 </dev/null & echo $! > \"$3.pid\"; }"
+    let _ = std.sys.Process.run_status(std.sys.argv_command(["/bin/sh", "-c", line, "sh", dir.clone(), me, what.clone()])) catch { _ => return }
+}
+
+/// Sends the helper off while something waits in the outbox: every minute, or every hour once the password was refused.
+fn Guard.post(mut g: Guard, now: f64) needs { std.sys.Fs, std.sys.Process } {
+    if g.rehearsal || now - g.posted < 60.0 { return }
+    g.posted = now
+    let cloud = g.set.icloud && !waiting(g.dir, CLOUD).is_empty()
+    let mail = g.set.email && !waiting(g.dir, MAIL).is_empty()
+    if !cloud && !mail { return }
+    if !cloud && mail_state(g.dir).starts_with("refused") { g.posted = now + 3540.0 }
+    g.errand("send")
+}
+
+/// Opens the version that took this one's place, as soon as this one has ended.
+fn reopen() needs { std.sys.Process } {
+    let .Some(app) = my_app() else { return }
+    let _ = std.sys.Process.run_status(std.sys.argv_command(["/bin/sh", "-c", "old=$$PPID; { while kill -0 \"$$old\"; do sleep 0.2; done; open \"$1\"; } >/dev/null 2>&1 </dev/null &", "sh", app])) catch { _ => return }
+}
+
+fn Guard.keep(mut g: Guard, s: Shot) needs { std.Unsafe, Apple, std.sys.Fs } {
+    if s.size == 0 { g.note("the camera gave no photo (${s.why})"); return }
+    let path = "${g.dir}/Photos/${stamp(std.ffi.cstr_static("%Y-%m-%d %H.%M.%S"))} ${s.why}${if s.size < BLACK { ", too dark" } else { "" }}.jpg"
+    let data = from_apple(s.data)
+    let ok = g.put_away(path, data.view_of())
+    Apple.release(s.data)
+    if !ok { g.note("a photo could not be saved (${s.why})"); return }
+    g.note("photo saved (${s.why}), ${s.size / 1024} KB${if s.size < BLACK { ", too dark to see anything" } else { "" }}")
+    let alarmed = g.alarm.phase == .Alarm || g.alarm.phase == .Stolen
+    let name = "${path[g.dir.len() + 8..path.len()]}"
+    if s.keep || alarmed { g.kept += 1 } else { g.loose.push(path) }
+    if !g.set.icloud && !g.set.email { return }
+    let p = Parcel { name, data }
+    if alarmed || g.send_next {
+        g.send_next = false
+        if enqueue(g.dir, g.set, p) { g.posted = 0.0 }
+    } else if g.held.len() < 12 { g.held.push(move p) }
+}
+
+/// Asks to use the camera, once. The answer is looked at each time the Mac is locked.
+fn ask_camera() needs { Apple, objc.BlockSys, objc.BlockRuntime } {
+    with_text("vide") { media =>
+        if Apple.camera_status(Apple.device(), media) == 0 {
+            let done = Apple.on_answer() { yes => {} }
+            Apple.ask_camera(Apple.device(), media, done)
+            objc.block_release(move done)
+        }
+    }
+}
+
+fn camera_allowed() -> bool needs { Apple } { with_text("vide") { media => Apple.camera_status(Apple.device(), media) == 3 } }
+
+fn Guard.status(g: Guard, allowed: bool) -> str {
+    if !allowed { return "No Touchy needs the camera: System Settings, Privacy & Security" }
+    if g.set.mode == .Home { return "No Touchy is off" }
+    if g.kept > 0 { return "${g.kept} ${if g.kept == 1 { "photo" } else { "photos" }} since No Touchy was opened" }
+    "Ready. Lock the Mac to start"
+}
+
+fn Guard.run(mut g: Guard) needs { std.Unsafe, Apple, std.sys.Fs, std.sys.Process, objc.BlockSys, objc.BlockRuntime } {
+    let app = Apple.app(Apple.app_class())
+    Apple.launched(app)
+    let mode = text("kCFRunLoopDefaultMode")
+    let .Some(menu) = Menu.show() else { return }
+    ask_camera()
+    let .Some(cam) = Camera.find() else { return }
+    let voice = Voice.find(g.dir)
+    let sensors = Sensors.find(mode)
+    // A No Touchy that crashed may have left these on.
+    voice.turn_back()
+    sensors.listen(false)
+    g.stop_reading()
+    g.tidy()
+    if !g.rehearsal && !(at_login() == .On && just_logged_in()) { g.open_window() }
+
+    let busy: Option<Obj> = .None
+    let watch: Option<Watch> = .None
+    let lid = Lid {}
+    let shut = false
+    let plugged = true
+    let usb: u64 = 0
+    let tidied = Apple.now()
+    let wrong: u64 = 0
+    let last_look: f64 = 0.0
+    let last_feel: f64 = 0.0
+    let rest_from: f64 = 0.0
+    let shown = ""
+    let quit = false
+    let asked_news: f64 = 0.0
+    let offered = ""
+    let began = Apple.now()
+    while !quit {
+        let pool = Apple.pool()
+        defer Apple.drain(pool)
+        // While the Mac is unlocked there is little to do, so No Touchy looks up only once a second.
+        let wait = if busy is .Some { 0.08 } else { 1.0 }
+        if Apple.event(app, std.u64.MAX, Apple.soon(Apple.date_class(), wait), mode, true) is .Some(e) { Apple.send(app, e) }
+
+        match menu.choice() {
+            .Cafe => { g.set.mode = .Cafe; save_settings(g.dir, g.set) }
+            .Library => { g.set.mode = .Library; save_settings(g.dir, g.set) }
+            .Home => { g.set.mode = .Home; save_settings(g.dir, g.set) }
+            .Open => g.open_window()
+            .Quit => quit = true
+            .Update => { g.errand("update"); g.open_window() }
+            .Nothing => {}
+        }
+        let allowed = camera_allowed()
+        // The window writes what was changed there.
+        if busy is .None { if saved_settings(g.dir) is .Some(s) { g.set = s } }
+        let on = g.set.mode != .Home
+        let face = "${g.set.text()}${g.status(allowed)}"
+        if face != shown { shown = face; menu.draw(on && allowed, g.set.mode, g.status(allowed)) }
+
+        let now = Apple.now()
+        let is_locked = if g.rehearsal { now - began < 14.0 } else { locked() }
+        if g.rehearsal && !is_locked { quit = true }
+        if busy is .Some(token) {
+            if !is_locked || quit {
+                g.on(now, .Unlocked, mut cam, mut voice)
+                g.note("unlocked")
+                // A burst asked to be kept is finished even so.
+                while cam.keeping() {
+                    if cam.go_on(Apple.now(), sensors.shut()) is .Some(s) { g.keep(s) }
+                    let _ = Apple.event(app, 0, Apple.soon(Apple.date_class(), 0.05), mode, false)
+                }
+                cam.cancel()
+                sensors.listen(false)
+                g.stop_reading()
+                Apple.end(Apple.process(Apple.process_class()), token)
+                Apple.release(token)
+                busy = .None
+                g.tidy()
+                continue
+            }
+        } else {
+            if g.rehearsal { g.eventful = true }
+            if now - tidied > 3600.0 { tidied = now; g.tidy() }
+            g.post(now)
+            if !is_locked && !g.rehearsal {
+                let n = news(g.dir)
+                if n.word == .Placed { tell(g.dir, .Current); reopen(); quit = true; continue }
+                let offer = if n.offers() { n.version.clone() } else { "" }
+                if offer != offered { menu.offer(offer); offered = offer }
+                // Once a day, or every hour while GitHub gives no answer.
+                let gap = if n.word == .Unheard { 3600.0 } else { 86400.0 }
+                if g.set.updates && (asked_news == 0.0 || now - asked_news > gap) { asked_news = now; g.errand("look") }
+            }
+            if !is_locked || !on || !allowed || quit { continue }
+            g.alarm.rules = g.set.in_force()
+            if g.public is .Some(old) { Apple.drop(old) }
+            g.public = public_key(g.dir)
+            let token = with_text("Watching this Mac while it is locked") { why => Apple.retain(Apple.begin(Apple.process(Apple.process_class()), WIDE_AWAKE, why)) }
+            busy = .Some(token)
+            g.story = ""
+            g.eventful = g.rehearsal
+            g.loose = []
+            g.held = []
+            g.send_next = false
+            g.story_path = "${g.dir}/Photos/${stamp(std.ffi.cstr_static("%Y-%m-%d %H.%M.%S"))} what happened.txt"
+            g.note("locked")
+            sensors.listen(true)
+            g.start_reading()
+            watch = .None
+            lid = Lid {}
+            shut = sensors.shut()
+            plugged = plugged_in()
+            usb = usb_count()
+            wrong = 0
+            rest_from = 0.0
+            last_look = now
+            last_feel = now
+            g.on(now, .Locked, mut cam, mut voice)
+            continue
+        }
+
+        if now - last_look > 3.0 { g.note("the Mac slept for ${(now - last_look).to_u64()} seconds"); sensors.listen(true) }
+        let slept = now - last_look > 3.0
+        // It may have been carried meanwhile. How it lies now is the new start.
+        if slept { usb = usb_count() }
+        if slept && g.alarm.phase != .Arming { let _ = sensors.motion(); watch = .None; rest_from = now }
+        let events: Vec<Event> = []
+        if !slept && since_key() < now - last_look { events.push(.Typed) }
+        last_look = now
+
+        let angle = sensors.angle()
+        if angle is .Some(a) { if lid.closing(a) { events.push(.LidClosing) } }
+        let shut_now = sensors.shut()
+        if shut_now != shut { shut = shut_now; events.push(if shut { .LidClosed } else { .LidOpened }) }
+        let plugged_now = plugged_in()
+        if plugged && !plugged_now { events.push(.Unplugged) }
+        plugged = plugged_now
+
+        if now - last_feel >= 0.25 {
+            last_feel = now
+            if g.alarm.phase == .Arming {
+                // Still being put down. What it felt is thrown away.
+                let _ = sensors.motion()
+                rest_from = now
+            } else if watch is .None {
+                // The first second of watching says how the Mac lies.
+                if now - rest_from >= 1.0 {
+                    watch = Watch.start(sensors.motion())
+                    rest_from = now
+                    if watch is .None && sensors.has_motion { sensors.listen(true) } else if g.rehearsal { g.note("lies still, lid at ${angle ?? 999}, motion ${watch is .Some}") }
+                }
+            } else {
+                let got = sensors.motion()
+                let w = watch ?? Watch.blank()
+                match w.feel(got) {
+                    .Carried => events.push(.Carried)
+                    .Bumped => g.note("bumped, ignored")
+                    .Blind => { g.note("the motion sensor went silent, waking it"); sensors.listen(true) }
+                    _ => {}
+                }
+                watch = .Some(w)
+            }
+            let usb_now = usb_count()
+            if usb_now > usb { events.push(.UsbPlugged) }
+            usb = usb_now
+            let n = g.wrong()
+            while wrong < n { wrong += 1; events.push(.WrongPassword) }
+        }
+
+        for e in events { g.on(now, e, mut cam, mut voice) }
+        g.on(now, .Tick, mut cam, mut voice)
+        let blind = shut || (angle ?? 90) < TOO_LOW
+        if cam.go_on(now, blind) is .Some(s) { g.keep(s) }
+        voice.go_on(now)
+        g.post(now)
+    }
+    if !g.rehearsal { g.close_window() }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    provide { std.Unsafe, Apple, objc.BlockSys, objc.DarwinBlockRuntime } {
+        let home = std.sys.Env.var("HOME") ?? "/tmp"
+        let dir = "${home}/Library/Application Support/No Touchy"
+        std.sys.Fs.make_dir_all("${dir}/Photos") catch { _ => {} }
+        let g = Guard { dir: dir.clone(), set: saved_settings(dir) ?? Settings {}, rehearsal: (std.sys.Env.arg(0) ?? "") == "rehearse" }
+        // Turns the volume up and back without a sound, and writes down what it was each time and whether the sounds were found.
+        if std.sys.Env.arg(0) is .Some(a) {
+            if a == "volume" {
+                let v = Voice.find(dir)
+                let before = volume_now()
+                v.turn_up()
+                let during = volume_now()
+                v.turn_back()
+                std.sys.write_text("${dir}/volume-test.txt", "before ${before.trim()}\nduring ${during.trim()}\nafter ${volume_now().trim()}\nsounds found ${v.whole()}\n") catch { _ => {} }
+                return
+            }
+            if a == "send" { send_all(dir, home); return }
+            if a == "mailtest" { send_test(dir); return }
+            if a == "look" { look_for_news(dir); return }
+            if a == "update" { fetch_update(dir); return }
+            if a == "window" { provide { ui.WindowHost } { show_window(dir) }; return }
+        }
+        g.run()
+    }
+}

@@ -1,0 +1,25 @@
+namespace notouchy
+
+const HEAD: str = "Filtering the log data using \"composedMessage CONTAINS \"INCORRECT password\"\"\nTimestamp               Ty Process[PID:TID]\n"
+
+fn wrong(at: str) -> str { "2027-01-01 ${at} Df loginwindow[176:9bf] [com.apple.loginwindow.logging:Standard] -[LWDefaultScreenLockUI authFailWithMessage:numFailedAttempts:] | enter. INCORRECT password\n" }
+fn finger(at: str) -> str { "2027-01-01 ${at} Df loginwindow[176:9bf] [com.apple.loginwindow.logging:Standard] -[LWAuthServiceManager event:eventHints:reply:] | ==== APEventTouchIDNoMatch ====\n" }
+
+test "the heading that repeats the question is not a wrong password" {
+    assert wrong_passwords("") == 0
+    assert wrong_passwords(HEAD) == 0
+}
+
+test "each wrong password counts" {
+    assert wrong_passwords("${HEAD}${wrong("16:41:07.136")}") == 1
+    assert wrong_passwords("${HEAD}${wrong("16:41:07.136")}${wrong("16:41:09.500")}${wrong("16:41:12.000")}") == 3
+}
+
+test "a finger that does not match is not a wrong password, but the next password is" {
+    assert wrong_passwords("${HEAD}${finger("16:41:07.100")}${wrong("16:41:07.400")}") == 0
+    assert wrong_passwords("${HEAD}${finger("16:41:07.100")}${wrong("16:41:12.400")}") == 1
+}
+
+test "a line cut off half way is left for later" {
+    assert wrong_passwords("${HEAD}2027-01-01 16:4") == 0
+}

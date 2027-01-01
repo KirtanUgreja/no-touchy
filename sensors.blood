@@ -1,0 +1,129 @@
+/// What the Mac can tell: whether it is locked, moved, closed, unplugged or typed on.
+namespace notouchy
+
+fn number(s: u32, key: str) -> i32 needs { Apple } {
+    let v: i32 = -1
+    with_text(key) { k =>
+        if Apple.prop(s, k, .None, 0) is .Some(n) {
+            let _ = Apple.number_get(n, 9, mut v)
+            Apple.drop(n)
+        }
+    }
+    v
+}
+
+/// The first part of the Mac of this class, and with this usage unless that is `(-1, -1)`.
+fn find(class: std.ffi.CStr, page: i32, usage: i32) -> Option<u32> needs { Apple } {
+    let it: u32 = 0
+    if Apple.services(0, Apple.matching(class), mut it) != 0 { return .None }
+    defer { let _ = Apple.let_go(it) }
+    while true {
+        let s = Apple.next(it)
+        if s == 0 { return .None }
+        if (page < 0 || number(s, "PrimaryUsagePage") == page) && (usage < 0 || number(s, "PrimaryUsage") == usage) { return .Some(s) }
+        let _ = Apple.let_go(s)
+    }
+    .None
+}
+
+pub fn locked() -> bool needs { Apple } {
+    let .Some(d) = Apple.session() else { return false }
+    defer Apple.drop(d)
+    with_text("CGSSessionScreenIsLocked") { key => if Apple.lookup(d, key) is .Some(v) { Apple.bool_get(v) != 0 } else { false } }
+}
+
+pub fn plugged_in() -> bool needs { Apple } {
+    let .Some(p) = Apple.power() else { return true }
+    defer Apple.drop(p)
+    with_text("AC Power") { ac => if Apple.power_kind(p) is .Some(k) { Apple.equal(k, ac) != 0 } else { true } }
+}
+
+/// The sensors that stay found while the app runs.
+pub struct Sensors {
+    pub has_motion: bool
+    pub has_angle: bool
+    priv motion: std.ffi.MutPtr<Reading>
+    priv lid: Option<Obj>
+    priv root: Option<u32>
+    priv room: std.ffi.MutPtr<u8>
+}
+
+pub fn Sensors.find(mode: Obj) -> Sensors needs { Apple } {
+    let to = Apple.motion_room(1, std.mem.size_of<Reading>())
+    let has_motion = false
+    if find(std.ffi.cstr_static("AppleSPUHIDDevice"), 65280, 3) is .Some(s) {
+        if Apple.hid_new(.None, s) is .Some(d) {
+            if Apple.hid_open(d, 0) == 0 {
+                Apple.hid_listen(d, Apple.bytes(1, 64), 64, Apple.on_report_fn(), to)
+                Apple.hid_schedule(d, Apple.main_loop(), mode)
+                has_motion = true
+            }
+        }
+    }
+    let lid: Option<Obj> = .None
+    if find(std.ffi.cstr_static("IOHIDDevice"), 32, 138) is .Some(s) {
+        if Apple.hid_new(.None, s) is .Some(d) { if Apple.hid_open(d, 0) == 0 { lid = .Some(d) } }
+    }
+    Sensors {
+        has_motion: has_motion, has_angle: lid is .Some, motion: to, lid: lid,
+        root: find(std.ffi.cstr_static("IOPMrootDomain"), -1, -1), room: Apple.bytes(1, 64),
+    }
+}
+
+/// Turns the motion sensor on or off. It uses power, so it is on only while the Mac is locked.
+pub fn Sensors.listen(s: Sensors, on: bool) needs { Apple } {
+    if !s.has_motion { return }
+    let .Some(d) = find(std.ffi.cstr_static("AppleSPUHIDDriver"), 65280, 3) else { return }
+    let yes: i32 = if on { 1 } else { 0 }
+    let gap: i32 = if on { 10000 } else { 0 }
+    for p in [("SensorPropertyReportingState", yes), ("SensorPropertyPowerState", yes), ("ReportInterval", gap)] {
+        let v = p.1
+        let n = Apple.number_raw(.None, 9, mut v)
+        with_text(p.0) { key => { let _ = Apple.set_prop(d, key, n) } }
+        Apple.drop(n)
+    }
+    let _ = Apple.let_go(d)
+}
+
+/// What the motion sensor said since this was last asked.
+pub fn Sensors.motion(s: Sensors) -> Reading needs { std.Unsafe } {
+    let got = s.motion.read()
+    s.motion.write(Reading { n: 0, x: 0.0, y: 0.0, z: 0.0, low: 0.0, high: 0.0 })
+    got
+}
+
+/// The lid's angle in degrees: 0 is shut.
+pub fn Sensors.angle(s: Sensors) -> Option<u32> needs { std.Unsafe, Apple } {
+    let .Some(d) = s.lid else { return .None }
+    let len: i64 = 8
+    if Apple.hid_ask(d, 2, 1, s.room, mut len) != 0 || len < 3 { return .None }
+    .Some(s.room.read_at(1).to_u32() + s.room.read_at(2).to_u32() * 256)
+}
+
+pub fn Sensors.shut(s: Sensors) -> bool needs { Apple } {
+    let .Some(root) = s.root else { return false }
+    with_text("AppleClamshellState") { key =>
+        if Apple.prop(root, key, .None, 0) is .Some(v) {
+            defer Apple.drop(v)
+            Apple.bool_get(v) != 0
+        } else { false }
+    }
+}
+
+/// How many USB devices are plugged in.
+pub fn usb_count() -> u64 needs { Apple } {
+    let it: u32 = 0
+    if Apple.services(0, Apple.matching(std.ffi.cstr_static("IOUSBHostDevice")), mut it) != 0 { return 0 }
+    defer { let _ = Apple.let_go(it) }
+    let n: u64 = 0
+    while true {
+        let s = Apple.next(it)
+        if s == 0 { return n }
+        let _ = Apple.let_go(s)
+        n += 1
+    }
+    n
+}
+
+/// Seconds since a key was last pressed. Which key is never asked.
+pub fn since_key() -> f64 needs { Apple } { Apple.since(1, 10) }

@@ -1,0 +1,130 @@
+/// Takes photos without making the rest of the app wait, and keeps the best of each burst.
+namespace notouchy
+
+/// A burst goes on for this long. The camera needs about a second to get used to a dim room.
+const BURST: f64 = 1.6
+/// Then it waits this long for photos asked for but not handed over.
+const LATE: f64 = 1.5
+/// A photo smaller than this many bytes is black: those were 37,600 on 1 January, and dim but clear ones over 100,000.
+pub const BLACK: u64 = 45000
+
+/// A finished photo.
+pub struct Shot { pub data: Obj, pub size: u64, pub why: str, pub keep: bool }
+
+pub struct Camera {
+    priv session: Obj
+    priv output: Obj
+    priv kind: Obj
+    /// Why a burst is going on, and since when.
+    priv why: str = ""
+    priv keep: bool = false
+    priv busy: bool = false
+    /// The camera is on. It is not while the lid is shut.
+    priv seeing: bool = false
+    priv since: f64 = 0.0
+    priv asked: f64 = 0.0
+    priv waiting: Vec<Obj> = []
+    priv best: Option<Obj> = .None
+    priv best_size: u64 = 0
+}
+
+/// The camera built into this Mac. Never an iPhone nearby.
+pub fn Camera.find() -> Option<Camera> needs { Apple } {
+    let found = with_text("AVCaptureDeviceTypeBuiltInWideAngleCamera") { kind => with_text("vide") { media => Apple.camera(Apple.device(), kind, media, 0) } }
+    let .Some(dev) = found else { return .None }
+    let .Some(input) = Apple.input(Apple.input_class(), dev, .None) else { return .None }
+    let session = Apple.make(Apple.session_class())
+    let output = Apple.make(Apple.output_class())
+    if !Apple.can_input(session, input) { return .None }
+    Apple.add_input(session, input)
+    if !Apple.can_output(session, output) { return .None }
+    Apple.add_output(session, output)
+    let .Some(kind) = Apple.class_new(Apple.ns_object(), std.ffi.cstr_static("NoTouchyPhoto"), 0) else { return .None }
+    let _ = Apple.photo_method(kind, Apple.sel(std.ffi.cstr_static("captureOutput:didFinishProcessingPhoto:error:")), Apple.on_photo_fn(), std.ffi.cstr_static("v@:@@@"))
+    Apple.class_done(kind)
+    .Some(Camera { session: session, output: output, kind: kind })
+}
+
+/// How long a burst waits for the lid to be opened.
+const SHUT: f64 = 6.0
+
+/// Starts a burst, as soon as the lid is open far enough. During one, this only makes sure that its photo is kept if either reason asks for that.
+pub fn Camera.take(mut c: Camera, now: f64, why: str, keep: bool) needs { Apple } {
+    if c.busy && !c.seeing { c.since = now; c.why = why.clone() }
+    if c.busy {
+        if keep && !c.keep { c.keep = true; c.why = why.clone() }
+        return
+    }
+    c.busy = true
+    c.why = why.clone()
+    c.keep = keep
+    c.since = now
+    c.asked = 0.0
+    c.seeing = false
+}
+
+/// Goes on with a burst, and answers with its best photo when it is over. `blind` says that the lid is nearly shut.
+pub fn Camera.go_on(mut c: Camera, now: f64, blind: bool) -> Option<Shot> needs { std.Unsafe, Apple } {
+    if !c.busy { return .None }
+    if !c.seeing {
+        if !blind {
+            c.seeing = true
+            c.since = now
+            Apple.start(c.session)
+        } else if now - c.since < SHUT { return .None }
+    }
+    c.collect()
+    let over = blind || now - c.since > BURST
+    if !over && now - c.asked >= 0.15 && c.waiting.len() < 3 && Apple.running(c.session) {
+        if Apple.instance(c.kind, 16) is .Some(to) {
+            Apple.shoot(c.output, Apple.photo_settings(Apple.settings_class()), to)
+            c.waiting.push(to)
+            c.asked = now
+        }
+    }
+    if !over || (!c.waiting.is_empty() && now - c.since < BURST + LATE) { return .None }
+    if c.seeing { Apple.stop(c.session) }
+    c.seeing = false
+    // Whatever never answered is left alone: the camera may still hold it.
+    c.waiting = []
+    c.busy = false
+    let size = c.best_size
+    c.best_size = 0
+    let .Some(data) = c.best else { return .Some(Shot { data: c.output, size: 0, why: c.why.clone(), keep: c.keep }) }
+    c.best = .None
+    .Some(Shot { data: data, size: size, why: c.why.clone(), keep: c.keep })
+}
+
+/// Takes in the photos handed over, keeping the largest: a dark or blurred one makes a smaller file.
+priv fn Camera.collect(mut c: Camera) needs { std.Unsafe, Apple } {
+    let still: Vec<Obj> = []
+    for to in c.waiting {
+        let .Some(got) = answer(to) else { still.push(to); continue }
+        Apple.release(to)
+        let .Some(data) = got else { continue }
+        let size = Apple.size(data)
+        if size > c.best_size {
+            if c.best is .Some(old) { Apple.release(old) }
+            c.best = .Some(data)
+            c.best_size = size
+        } else { Apple.release(data) }
+    }
+    c.waiting = move still
+}
+
+/// Turns the camera off in the middle of a burst, and throws away what it took.
+pub fn Camera.cancel(mut c: Camera) needs { Apple } {
+    if !c.busy { return }
+    if c.seeing { Apple.stop(c.session) }
+    c.seeing = false
+    if c.best is .Some(old) { Apple.release(old) }
+    c.best = .None
+    c.best_size = 0
+    c.waiting = []
+    c.busy = false
+}
+
+/// Has the photo of a burst that is going on kept.
+pub fn Camera.keep_it(mut c: Camera) { if c.busy { c.keep = true } }
+
+pub fn Camera.keeping(c: Camera) -> bool { c.busy && c.keep }

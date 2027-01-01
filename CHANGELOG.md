@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+The app itself has not changed. The README says who made it.
+
 ## 0.3.1
 
 The app itself has not changed.

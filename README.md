@@ -12,6 +12,8 @@ Free, open source and written in [Blood](https://blood-lang.org). A 3.1 MB downl
 
 [**Try touching it**](https://no-touchy.vercel.app) &nbsp;·&nbsp; [User guide](docs/using.md) &nbsp;·&nbsp; [Get help](SUPPORT.md) &nbsp;·&nbsp; [**♥ Sponsor**](#help-me-make-more-free-apps)
 
+Made by [Kirtan Ugreja](https://www.kirtanugreja.me/)
+
 </div>
 
 ## Install
@@ -141,6 +143,12 @@ cd no-touchy
 ./bundle.sh
 open "dist/No Touchy.app"
 ```
+
+## Who made this
+
+Hi, I'm **Kirtan Ugreja**, an AI engineer in Gujarat, India, and co-founder of Swarvani AI. I build software end to end, and small free Mac apps like this one and [Eave](https://github.com/KirtanUgreja/eave).
+
+[**See my portfolio**](https://www.kirtanugreja.me/)
 
 ## Help and contribute
 
